@@ -2,6 +2,7 @@ package com.kltb.accounting.core.infrastructure.account;
 
 import cn.hutool.core.util.StrUtil;
 import com.kltb.accounting.core.infrastructure.redis.RedisKeyConstants;
+import com.kltb.accounting.core.shared.util.TextUtil;
 import org.redisson.api.RScript;
 import org.redisson.api.RedissonClient;
 import org.redisson.client.codec.LongCodec;
@@ -130,29 +131,31 @@ public class AccountNoGenerator {
                 String varName = parseMatcher.group(1);
                 String lenStr = parseMatcher.group(2);
                 Integer len = (lenStr != null && !lenStr.isEmpty()) ? Integer.parseInt(lenStr) : null;
+                // 占位符未指定长度时视为不截断
+                int maxLen = (len != null && len > 0) ? len : Integer.MAX_VALUE;
 
                 if ("seq".equalsIgnoreCase(varName)) {
                     int seqLen = (len != null && len > 0) ? len : 5;
                     replacement = String.format("%0" + seqLen + "d", seq);
                 } else if ("accountType".equalsIgnoreCase(varName)) {
-                    replacement = truncate(context.getAccountType(), len);
+                    replacement = TextUtil.truncateForDb(context.getAccountType(), maxLen);
                 } else if ("currency".equalsIgnoreCase(varName)) {
-                    replacement = truncate(context.getCurrency(), len);
+                    replacement = TextUtil.truncateForDb(context.getCurrency(), maxLen);
                 } else if ("balanceDirection".equalsIgnoreCase(varName) || "direction".equalsIgnoreCase(varName)) {
-                    replacement = truncate(directionCode, len);
+                    replacement = TextUtil.truncateForDb(directionCode, maxLen);
                 } else if ("ownerType".equalsIgnoreCase(varName) || "customerType".equalsIgnoreCase(varName)) {
-                    replacement = truncate(ownerTypeCode, len);
+                    replacement = TextUtil.truncateForDb(ownerTypeCode, maxLen);
                 } else if ("subjectCode".equalsIgnoreCase(varName)) {
-                    replacement = truncate(context.getSubjectCode(), len);
+                    replacement = TextUtil.truncateForDb(context.getSubjectCode(), maxLen);
                 } else if ("yyyyMMdd".equalsIgnoreCase(varName)) {
-                    replacement = truncate(dateStr, len);
+                    replacement = TextUtil.truncateForDb(dateStr, maxLen);
                 } else if ("yyyyMM".equalsIgnoreCase(varName)) {
-                    replacement = truncate(yearMonth, len);
+                    replacement = TextUtil.truncateForDb(yearMonth, maxLen);
                 } else if ("yyyy".equalsIgnoreCase(varName)) {
                     if (len != null && len == 2) {
                         replacement = year.substring(2);
                     } else {
-                        replacement = truncate(year, len);
+                        replacement = TextUtil.truncateForDb(year, maxLen);
                     }
                 } else if ("bizCode".equalsIgnoreCase(varName) || "ownerId".equalsIgnoreCase(varName)) {
                     // 业务规范：账号生成规则不应取 bizCode、ownerId，将其置空
@@ -166,11 +169,7 @@ public class AccountNoGenerator {
         }
         matcher.appendTail(sb);
 
-        String result = sb.toString();
-        if (result.length() > 32) {
-            result = result.substring(0, 32);
-        }
-        return result;
+        return TextUtil.truncateForDb(sb.toString(), 32);
     }
 
     /**
@@ -212,7 +211,7 @@ public class AccountNoGenerator {
             if (StrUtil.isNotBlank(context.getSubjectName())) {
                 fallback = fallback + "-" + context.getSubjectName();
             }
-            return fallback.length() > 32 ? fallback.substring(0, 32) : fallback;
+            return TextUtil.truncateForDb(fallback, 32);
         }
 
         String directionName = StrUtil.isNotBlank(context.getDirectionName())
@@ -234,22 +233,23 @@ public class AccountNoGenerator {
             if (parseMatcher.matches()) {
                 String varName = parseMatcher.group(1);
                 String lenStr = parseMatcher.group(2);
-                Integer len = (lenStr != null && !lenStr.isEmpty()) ? Integer.parseInt(lenStr) : null;
+                // 占位符未指定长度时视为不截断
+                int maxLen = (lenStr != null && !lenStr.isEmpty()) ? Integer.parseInt(lenStr) : Integer.MAX_VALUE;
 
                 if ("accountTypeName".equalsIgnoreCase(varName)) {
-                    replacement = truncate(context.getAccountTypeName(), len);
+                    replacement = TextUtil.truncateForDb(context.getAccountTypeName(), maxLen);
                 } else if ("currencyName".equalsIgnoreCase(varName)) {
-                    replacement = truncate(context.getCurrencyName(), len);
+                    replacement = TextUtil.truncateForDb(context.getCurrencyName(), maxLen);
                 } else if ("directionName".equalsIgnoreCase(varName) || "balanceDirectionName".equalsIgnoreCase(varName)) {
-                    replacement = truncate(directionName, len);
+                    replacement = TextUtil.truncateForDb(directionName, maxLen);
                 } else if ("ownerTypeName".equalsIgnoreCase(varName) || "customerTypeName".equalsIgnoreCase(varName)) {
-                    replacement = truncate(ownerTypeName, len);
+                    replacement = TextUtil.truncateForDb(ownerTypeName, maxLen);
                 } else if ("subjectName".equalsIgnoreCase(varName)) {
-                    replacement = truncate(context.getSubjectName(), len);
+                    replacement = TextUtil.truncateForDb(context.getSubjectName(), maxLen);
                 } else if ("ownerName".equalsIgnoreCase(varName)) {
-                    replacement = truncate(displayName, len);
+                    replacement = TextUtil.truncateForDb(displayName, maxLen);
                 } else if ("ownerId".equalsIgnoreCase(varName)) {
-                    replacement = truncate(context.getOwnerId(), len);
+                    replacement = TextUtil.truncateForDb(context.getOwnerId(), maxLen);
                 } else if ("bizCode".equalsIgnoreCase(varName)) {
                     // 业务规范：账户名称生成规则不应取 bizCode，将其置空
                     replacement = "";
@@ -262,11 +262,7 @@ public class AccountNoGenerator {
         }
         matcher.appendTail(sb);
 
-        String result = sb.toString();
-        if (result.length() > 32) {
-            result = result.substring(0, 32);
-        }
-        return result;
+        return TextUtil.truncateForDb(sb.toString(), 32);
     }
 
     /**
@@ -280,19 +276,6 @@ public class AccountNoGenerator {
                 .ownerId(ownerId)
                 .build();
         return generateAccountName(acctNameRule, context);
-    }
-
-    /**
-     * 截断字符串到指定长度
-     */
-    private String truncate(String val, Integer len) {
-        if (val == null) {
-            return "";
-        }
-        if (len != null && len > 0 && val.length() > len) {
-            return val.substring(0, len);
-        }
-        return val;
     }
 
     /**

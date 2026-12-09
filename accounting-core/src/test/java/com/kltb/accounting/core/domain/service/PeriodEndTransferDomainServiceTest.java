@@ -16,6 +16,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -204,12 +205,81 @@ class PeriodEndTransferDomainServiceTest {
         assertThat(r.getTotalAmount()).isEqualByComparingTo("2000.00");
 
         // 验证真实分户过账与分录落库
-        verify(voucherRepository).insert(any());
+        verify(voucherRepository).insert(argThat(v ->
+                "PERIOD_END_TRANSFER".equals(v.getTradingCode())
+                        && "INTERNAL".equals(v.getPayChannel())
+                        && "EOD".equals(v.getBusinessCode())));
         verify(voucherRepository, times(2)).insertEntry(any());
         verify(postingDomainService).executeRealTimePosting(any(), anyList());
         verify(eodDomainService).calculateDailyBalances(date);
         verify(accountBalanceRepository).batchUpsert(anyList());
         verify(recordRepository).insert(any());
+    }
+
+    @Test
+    @DisplayName("历史期末补偿：补偿失败时落库失败记录并上报失败结果，不影响任务后续规则")
+    @SuppressWarnings("unchecked")
+    void executeAutoTransfer_catchUpFailureRecordsFailResult() {
+        LocalDate currentDate = LocalDate.of(2026, 11, 3);
+        LocalDate lastMonthEnd = LocalDate.of(2026, 10, 31);
+
+        PeriodEndTransferRulePO monthlyRule = new PeriodEndTransferRulePO();
+        monthlyRule.setRuleCode("TR_REV_GUARANTEE");
+        monthlyRule.setRuleName("担保费收入月末结转");
+        monthlyRule.setTransferType(TransferTypeEnum.PROFIT_LOSS);
+        monthlyRule.setSourceSubjectCode("602101");
+        monthlyRule.setTargetSubjectCode("410301");
+        monthlyRule.setTransferDirection(TransferDirectionEnum.CREDIT_TO_DEBIT);
+        monthlyRule.setStatus(AvailableStatusEnum.ENABLED);
+        monthlyRule.setAutoTransfer(true);
+        monthlyRule.setPeriodCycle(PeriodCycleEnum.MONTHLY);
+
+        when(ruleRepository.selectEnabledRules(null)).thenReturn(List.of(monthlyRule));
+        when(recordRepository.existsSuccessfulTransfer(any(), any())).thenReturn(false);
+        when(businessNoGenerator.generateTransferNo(lastMonthEnd)).thenReturn("TRN20261031001", "TRN20261031002");
+        when(businessNoGenerator.generateVoucherNo("PET", lastMonthEnd)).thenReturn("PET20261031001");
+        when(businessNoGenerator.generateTxnNo(lastMonthEnd)).thenReturn("TXN20261031001");
+
+        AccountBalancePO balance = new AccountBalancePO();
+        balance.setAccountingDate(lastMonthEnd);
+        balance.setSubjectCode("602101");
+        balance.setAccountNo("ACT602101001");
+        balance.setCurrency("CNY");
+        balance.setBalanceDirection(BalanceDirectionEnum.CREDIT);
+        balance.setEndBalance(new BigDecimal("500.00"));
+        when(accountBalanceRepository.selectByDate(lastMonthEnd)).thenReturn(List.of(balance));
+
+        AccountPO targetAcc = new AccountPO();
+        targetAcc.setAccountNo("INNER410301001");
+        targetAcc.setStatus(AccountStatusEnum.NORMAL);
+        when(accountRepository.selectBySubjectCode("410301")).thenReturn(List.of(targetAcc));
+
+        AccountPO srcAcc = new AccountPO();
+        srcAcc.setAccountNo("ACT602101001");
+        srcAcc.setStatus(AccountStatusEnum.NORMAL);
+        when(accountRepository.selectByAccountNo("ACT602101001")).thenReturn(srcAcc);
+
+        // 凭证落库直接抛异常，模拟 trading_code NOT NULL 等数据库约束失败
+        doThrow(new RuntimeException("Field 'trading_code' doesn't have a default value"))
+                .when(voucherRepository).insert(any());
+
+        when(transactionTemplate.execute(any())).thenAnswer(inv -> {
+            TransactionCallback<?> callback = inv.getArgument(0);
+            return callback.doInTransaction(mock(TransactionStatus.class));
+        });
+        when(ruleRepository.selectAutoTriggerableRules(currentDate, null)).thenReturn(List.of());
+
+        List<PeriodEndTransferDomainService.TransferRuleResult> results =
+                transferDomainService.executeAutoTransfer(currentDate, null);
+
+        assertThat(results).hasSize(1);
+        assertThat(results.get(0).getStatus()).isEqualTo(TransferRecordStatusEnum.FAILED);
+        // 失败记录归属原历史期末 2026-10-31，且失败原因未超列长度
+        verify(recordRepository).insert(argThat(rec ->
+                rec.getStatus() == TransferRecordStatusEnum.FAILED
+                        && rec.getAccountingDate().equals(lastMonthEnd)
+                        && rec.getFailReason() != null
+                        && rec.getFailReason().contains("trading_code")));
     }
 
     @Test
@@ -227,6 +297,19 @@ class PeriodEndTransferDomainServiceTest {
         // MONTHLY: 仅月末触发
         assertThat(PeriodCycleEnum.MONTHLY.isTriggerable(nonMonthEnd)).isFalse();
         assertThat(PeriodCycleEnum.MONTHLY.isTriggerable(monthEndNormal)).isTrue();
+
+        // MONTHLY: 月末不固定为 30/31，2 月 28、闰年 2 月 29、小月 30 日均视为月末，29 日非闰年则不是月末
+        assertThat(PeriodCycleEnum.MONTHLY.isTriggerable(LocalDate.of(2026, 2, 28))).isTrue();
+        assertThat(PeriodCycleEnum.MONTHLY.isTriggerable(LocalDate.of(2026, 2, 27))).isFalse();
+        assertThat(PeriodCycleEnum.MONTHLY.isTriggerable(LocalDate.of(2028, 2, 29))).isTrue();
+        assertThat(PeriodCycleEnum.MONTHLY.isTriggerable(LocalDate.of(2028, 2, 28))).isFalse();
+        assertThat(PeriodCycleEnum.MONTHLY.isTriggerable(LocalDate.of(2026, 4, 30))).isTrue();
+        assertThat(PeriodCycleEnum.MONTHLY.isTriggerable(LocalDate.of(2026, 4, 29))).isFalse();
+
+        // QUARTERLY/YEARLY: 季末与年末同样按自然月末推演（3-31 / 6-30 / 9-30 / 12-31）
+        assertThat(PeriodCycleEnum.QUARTERLY.isTriggerable(LocalDate.of(2026, 6, 30))).isTrue();
+        assertThat(PeriodCycleEnum.QUARTERLY.isTriggerable(LocalDate.of(2026, 6, 29))).isFalse();
+        assertThat(PeriodCycleEnum.YEARLY.isTriggerable(LocalDate.of(2026, 12, 30))).isFalse();
 
         // QUARTERLY: 仅季末月末触发
         assertThat(PeriodCycleEnum.QUARTERLY.isTriggerable(nonMonthEnd)).isFalse();
@@ -371,6 +454,109 @@ class PeriodEndTransferDomainServiceTest {
         assertThat(results).isEmpty();
         verify(recordRepository, never()).insert(any());
         verify(voucherRepository, never()).insert(any());
+    }
+
+    @Test
+    @DisplayName("历史期末补偿：月末/季末按自然日历推演（2月28、闰年2月29、季末3月31），不固定为30/31")
+    void executeAutoTransfer_catchUpResolvesNaturalPeriodEnd() {
+        PeriodEndTransferRulePO monthlyRule = new PeriodEndTransferRulePO();
+        monthlyRule.setRuleCode("TR_MONTHLY");
+        monthlyRule.setStatus(AvailableStatusEnum.ENABLED);
+        monthlyRule.setAutoTransfer(true);
+        monthlyRule.setPeriodCycle(PeriodCycleEnum.MONTHLY);
+
+        PeriodEndTransferRulePO quarterlyRule = new PeriodEndTransferRulePO();
+        quarterlyRule.setRuleCode("TR_QUARTERLY");
+        quarterlyRule.setStatus(AvailableStatusEnum.ENABLED);
+        quarterlyRule.setAutoTransfer(true);
+        quarterlyRule.setPeriodCycle(PeriodCycleEnum.QUARTERLY);
+
+        LocalDate feb2026End = LocalDate.of(2026, 2, 28);
+        LocalDate feb2028End = LocalDate.of(2028, 2, 29);
+        LocalDate mar2026End = LocalDate.of(2026, 3, 31);
+
+        when(ruleRepository.selectEnabledRules(null)).thenReturn(List.of(monthlyRule, quarterlyRule));
+        // 默认视为历史期末均已成功结转，仅用于验证补偿日期解析结果，不触发真实补偿链路
+        when(recordRepository.existsSuccessfulTransfer(any(), any())).thenReturn(true);
+        when(ruleRepository.selectAutoTriggerableRules(any(), any())).thenReturn(List.of());
+
+        // 非闰年 3 月初：上月末应为 2-28
+        transferDomainService.executeAutoTransfer(LocalDate.of(2026, 3, 5), null);
+        verify(recordRepository).existsSuccessfulTransfer(feb2026End, "TR_MONTHLY");
+
+        // 闰年 3 月初：上月末应为 2-29
+        transferDomainService.executeAutoTransfer(LocalDate.of(2028, 3, 5), null);
+        verify(recordRepository).existsSuccessfulTransfer(feb2028End, "TR_MONTHLY");
+
+        // 4 月初：上季末应为 3-31
+        transferDomainService.executeAutoTransfer(LocalDate.of(2026, 4, 10), null);
+        verify(recordRepository).existsSuccessfulTransfer(mar2026End, "TR_QUARTERLY");
+    }
+
+    @Test
+    @DisplayName("期末结转执行：失败原因超长时按 fail_reason 列长度截断且不中断整批结转")
+    @SuppressWarnings("unchecked")
+    void executeTransfer_failReasonTruncated() {
+        LocalDate date = LocalDate.of(2026, 10, 31);
+
+        PeriodEndTransferRulePO rule = new PeriodEndTransferRulePO();
+        rule.setRuleCode("TR_REV_GUARANTEE");
+        rule.setRuleName("担保费收入结转");
+        rule.setTransferType(TransferTypeEnum.PROFIT_LOSS);
+        rule.setSourceSubjectCode("602101");
+        rule.setTargetSubjectCode("410301");
+        rule.setTransferDirection(TransferDirectionEnum.CREDIT_TO_DEBIT);
+        rule.setStatus(AvailableStatusEnum.ENABLED);
+
+        when(ruleRepository.findByRuleCode("TR_REV_GUARANTEE")).thenReturn(rule);
+        when(recordRepository.existsSuccessfulTransfer(date, "TR_REV_GUARANTEE")).thenReturn(false);
+        when(businessNoGenerator.generateTransferNo(date)).thenReturn("TRN20261031001");
+        when(businessNoGenerator.generateVoucherNo("PET", date)).thenReturn("PET20261031001");
+        when(businessNoGenerator.generateTxnNo(date)).thenReturn("TXN20261031001");
+
+        AccountBalancePO balance = new AccountBalancePO();
+        balance.setAccountingDate(date);
+        balance.setSubjectCode("602101");
+        balance.setAccountNo("ACT602101001");
+        balance.setCurrency("CNY");
+        balance.setBalanceDirection(BalanceDirectionEnum.CREDIT);
+        balance.setEndBalance(new BigDecimal("500.00"));
+        when(accountBalanceRepository.selectByDate(date)).thenReturn(List.of(balance));
+
+        AccountPO targetAcc = new AccountPO();
+        targetAcc.setAccountNo("INNER410301001");
+        targetAcc.setOwnerId("INNER");
+        targetAcc.setStatus(AccountStatusEnum.NORMAL);
+        when(accountRepository.selectBySubjectCode("410301")).thenReturn(List.of(targetAcc));
+
+        AccountPO srcAcc = new AccountPO();
+        srcAcc.setAccountNo("ACT602101001");
+        srcAcc.setStatus(AccountStatusEnum.NORMAL);
+        when(accountRepository.selectByAccountNo("ACT602101001")).thenReturn(srcAcc);
+
+        // 模拟凭证落库抛出超长异常信息（真实场景为 MyBatis SQLException 完整堆栈拼装文本）
+        String longMessage = "### Error updating database. Cause: java.sql.SQLException: Field 'trading_code' doesn't have a default value; "
+                + "x".repeat(1000);
+        doThrow(new RuntimeException(longMessage)).when(voucherRepository).insert(any());
+
+        when(transactionTemplate.execute(any())).thenAnswer(inv -> {
+            TransactionCallback<?> callback = inv.getArgument(0);
+            return callback.doInTransaction(mock(TransactionStatus.class));
+        });
+
+        List<PeriodEndTransferDomainService.TransferRuleResult> results =
+                transferDomainService.executeTransfer(date, "TR_REV_GUARANTEE", null, false);
+
+        assertThat(results).hasSize(1);
+        assertThat(results.get(0).getStatus()).isEqualTo(TransferRecordStatusEnum.FAILED);
+
+        // 失败记录必须成功落库，且 fail_reason 已被截断到列长度以内
+        verify(recordRepository).insert(argThat(rec ->
+                rec.getStatus() == TransferRecordStatusEnum.FAILED
+                        && rec.getAccountingDate().equals(date)
+                        && rec.getFailReason() != null
+                        && rec.getFailReason().length() <= 255
+                        && rec.getFailReason().startsWith("### Error updating database")));
     }
 }
 

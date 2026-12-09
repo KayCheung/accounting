@@ -3,6 +3,7 @@ package com.kltb.accounting.core.domain.service;
 import com.kltb.accounting.core.domain.enums.EodStatusEnum;
 import com.kltb.accounting.core.infrastructure.persistence.entity.EodStatusPO;
 import com.kltb.accounting.core.infrastructure.persistence.repository.EodStatusRepository;
+import com.kltb.accounting.core.shared.util.TextUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -68,7 +69,7 @@ public class EodStatusDomainService {
      * @param reason 失败原因
      */
     public void markFailed(LocalDate accountingDate, String stage, String reason) {
-        eodStatusRepository.markFailed(accountingDate, stage, truncate(reason, 255));
+        eodStatusRepository.markFailed(accountingDate, stage, TextUtil.truncateMessage(reason, 255));
         log.error("[EOD-STATUS] 日切失败: date={}, stage={}, reason={}", accountingDate, stage, reason);
     }
 
@@ -91,10 +92,5 @@ public class EodStatusDomainService {
      */
     public void updateSwitchDateTime(LocalDate accountingDate, LocalDateTime switchDateTime) {
         eodStatusRepository.updateSwitchDateTime(accountingDate, switchDateTime);
-    }
-
-    private String truncate(String s, int maxLen) {
-        if (s == null) return "";
-        return s.length() <= maxLen ? s : s.substring(0, maxLen);
     }
 }

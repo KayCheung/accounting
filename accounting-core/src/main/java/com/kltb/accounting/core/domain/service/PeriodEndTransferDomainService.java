@@ -13,6 +13,7 @@ import com.kltb.accounting.core.infrastructure.persistence.entity.*;
 import com.kltb.accounting.core.infrastructure.persistence.repository.*;
 import com.kltb.accounting.core.shared.context.TenantContext;
 import com.kltb.accounting.core.shared.exception.AccountException;
+import com.kltb.accounting.core.shared.util.TextUtil;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -22,7 +23,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.Month;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.TemporalAdjusters;
 import java.util.*;
@@ -142,8 +142,9 @@ public class PeriodEndTransferDomainService {
         List<TransferRuleResult> catchUpResults = new ArrayList<>();
 
         for (PeriodEndTransferRulePO rule : periodicRules) {
+            LocalDate lastPeriodEnd = null;
             try {
-                LocalDate lastPeriodEnd = resolveLastPeriodEndDate(rule.getPeriodCycle(), accountingDate);
+                lastPeriodEnd = resolveLastPeriodEndDate(rule.getPeriodCycle(), accountingDate);
                 if (lastPeriodEnd == null || !lastPeriodEnd.isBefore(accountingDate)) {
                     continue;
                 }
@@ -173,8 +174,16 @@ public class PeriodEndTransferDomainService {
                     catchUpResults.add(result);
                 }
             } catch (Exception e) {
-                log.error("[EOD-TRANSFER-CATCHUP-ERROR] 历史期末补偿结转异常: ruleCode={}, error={}",
-                        rule.getRuleCode(), e.getMessage(), e);
+                log.error("[EOD-TRANSFER-CATCHUP-ERROR] 历史期末补偿结转异常: ruleCode={}, periodEnd={}, error={}",
+                        rule.getRuleCode(), lastPeriodEnd, e.getMessage(), e);
+                // 补偿失败同样落库留痕（归属原历史期末所属期）并计入结果，便于定时任务告警，且不阻断其他规则补偿
+                if (lastPeriodEnd != null) {
+                    String failedTransferNo = businessNoGenerator.generateTransferNo(lastPeriodEnd);
+                    writeFailedTransferRecord(rule, lastPeriodEnd, failedTransferNo, e.getMessage());
+                    catchUpResults.add(new TransferRuleResult(rule.getRuleCode(), rule.getRuleName(),
+                            failedTransferNo, null, BigDecimal.ZERO, TransferRecordStatusEnum.FAILED,
+                            e.getMessage()));
+                }
             }
         }
 
@@ -182,41 +191,37 @@ public class PeriodEndTransferDomainService {
     }
 
     /**
-     * 计算指定结转周期在上一个已截止的历史期末最后一日
+     * 计算指定结转周期在当前会计日期之前最近一个已截止的期末最后一日
+     * <p>
+     * 全部基于自然日历推演：上月末 = 本月 1 日的前一天，上季末 = 本季末回退一个季度，上年末 = 本年 1 月 1 日的前一天。
+     * 因此 2 月会自动识别 28 日（闰年 29 日）、小月自动识别 30 日、大月自动识别 31 日，不存在固定 30/31 的硬编码。
+     *
+     * @param cycle          结转周期
+     * @param accountingDate 当前会计日期
+     * @return 最近一个已截止的历史期末日期，无法推演时返回 null
      */
     private LocalDate resolveLastPeriodEndDate(PeriodCycleEnum cycle, LocalDate accountingDate) {
         if (cycle == null || accountingDate == null) {
             return null;
         }
 
-        LocalDate currentMonthEnd = accountingDate.with(TemporalAdjusters.lastDayOfMonth());
-        boolean isMonthEnd = accountingDate.equals(currentMonthEnd);
-
         return switch (cycle) {
-            case MONTHLY -> {
-                // 若当天本身就是月末，则当天的月结归入当期流水线；已截止的历史月末为上月末
-                if (isMonthEnd) {
-                    yield accountingDate.minusMonths(1).with(TemporalAdjusters.lastDayOfMonth());
-                } else {
-                    yield accountingDate.minusMonths(1).with(TemporalAdjusters.lastDayOfMonth());
-                }
-            }
-            case QUARTERLY -> {
-                int monthVal = accountingDate.getMonthValue();
-                int year = accountingDate.getYear();
-                if (monthVal <= 3) {
-                    yield LocalDate.of(year - 1, 12, 31);
-                } else if (monthVal <= 6) {
-                    yield LocalDate.of(year, 3, 31);
-                } else if (monthVal <= 9) {
-                    yield LocalDate.of(year, 6, 30);
-                } else {
-                    yield LocalDate.of(year, 9, 30);
-                }
-            }
-            case YEARLY -> LocalDate.of(accountingDate.getYear() - 1, 12, 31);
+            // 上月末：本月 1 日的前一天即为上月末最后一日（28/29/30/31 自动适配）
+            case MONTHLY -> accountingDate.with(TemporalAdjusters.firstDayOfMonth()).minusDays(1);
+            // 上季末：本季季末回退一个季度（季末月固定为 3/6/9/12，最后一日仍按自然月末取值）
+            case QUARTERLY -> resolveQuarterEnd(accountingDate).minusMonths(3).with(TemporalAdjusters.lastDayOfMonth());
+            // 上年末：本年 1 月 1 日的前一天
+            case YEARLY -> accountingDate.with(TemporalAdjusters.firstDayOfYear()).minusDays(1);
             default -> null;
         };
+    }
+
+    /**
+     * 计算指定日期所在自然季度的季末最后一日
+     */
+    private LocalDate resolveQuarterEnd(LocalDate date) {
+        int quarterEndMonth = ((date.getMonthValue() - 1) / 3) * 3 + 3;
+        return LocalDate.of(date.getYear(), quarterEndMonth, 1).with(TemporalAdjusters.lastDayOfMonth());
     }
 
     /**
@@ -565,15 +570,17 @@ public class PeriodEndTransferDomainService {
                 voucher.setTraceSeq(1);
                 voucher.setVoucherType("结账凭证");
                 voucher.setPostingType(PostingTypeEnum.AUTOMATIC);
-                voucher.setBusinessCode("EOD");
-                voucher.setTradingCode(null);
-                voucher.setPayChannel(null);
+                voucher.setBusinessCode(Constants.BUSINESS_CODE_EOD);
+                // trading_code 与 pay_channel 在 t_accounting_voucher 中为 NOT NULL 列，系统自动结转凭证必须给出合法字典编码
+                voucher.setTradingCode(Constants.TRADING_CODE_PERIOD_END_TRANSFER);
+                voucher.setPayChannel(Constants.PAY_CHANNEL_INTERNAL);
                 voucher.setTradeType(TradeTypeEnum.BLUE);
                 voucher.setTradeTime(LocalDateTime.now());
                 voucher.setAmount(totalAmount);
                 voucher.setStatus(VoucherStatusEnum.PENDING);
                 voucher.setAccountingDate(accountingDate);
-                voucher.setSummary(renderSummary(rule.getSummaryTemplate(), accountingDate));
+                voucher.setSummary(TextUtil.truncateForDb(renderSummary(rule.getSummaryTemplate(), accountingDate),
+                        Constants.SUMMARY_MAX_LENGTH));
                 voucher.setBookkeeperName(Constants.SYSTEM_OPERATOR);
                 voucher.setTenantId(TenantContext.get());
                 voucherRepository.insert(voucher);
@@ -739,29 +746,37 @@ public class PeriodEndTransferDomainService {
 
     /**
      * 写入失败的结转记录到数据库（独立事务）
+     * <p>
+     * 失败原因会按 fail_reason 列长度截断，且本方法自身异常不外抛，
+     * 避免"记录失败"这一步反过来中断整批结转（一个规则失败不应阻断其余规则）。
      */
     private void writeFailedTransferRecord(PeriodEndTransferRulePO rule, LocalDate accountingDate,
                                             String transferNo, String failReason) {
-        transactionTemplate.execute(status -> {
-            try {
-                PeriodEndTransferRecordPO record = new PeriodEndTransferRecordPO();
-                record.setTransferNo(transferNo);
-                record.setAccountingDate(accountingDate);
-                record.setTransferType(rule.getTransferType());
-                record.setRuleCode(rule.getRuleCode());
-                record.setVoucherNo(null);
-                record.setTotalAmount(BigDecimal.ZERO);
-                record.setStatus(TransferRecordStatusEnum.FAILED);
-                record.setFailReason(failReason);
-                record.setExecuteTime(LocalDateTime.now());
-                record.setFinishTime(LocalDateTime.now());
-                recordRepository.insert(record);
-                return null;
-            } catch (Exception e) {
-                status.setRollbackOnly();
-                throw e;
-            }
-        });
+        try {
+            transactionTemplate.execute(status -> {
+                try {
+                    PeriodEndTransferRecordPO record = new PeriodEndTransferRecordPO();
+                    record.setTransferNo(transferNo);
+                    record.setAccountingDate(accountingDate);
+                    record.setTransferType(rule.getTransferType());
+                    record.setRuleCode(rule.getRuleCode());
+                    record.setVoucherNo(null);
+                    record.setTotalAmount(BigDecimal.ZERO);
+                    record.setStatus(TransferRecordStatusEnum.FAILED);
+                    record.setFailReason(TextUtil.truncateMessage(failReason, Constants.FAIL_REASON_MAX_LENGTH));
+                    record.setExecuteTime(LocalDateTime.now());
+                    record.setFinishTime(LocalDateTime.now());
+                    recordRepository.insert(record);
+                    return null;
+                } catch (Exception e) {
+                    status.setRollbackOnly();
+                    throw e;
+                }
+            });
+        } catch (Exception e) {
+            log.error("[EOD-TRANSFER] 写入失败结转记录异常（已忽略，不中断后续规则）: ruleCode={}, transferNo={}, error={}",
+                    rule.getRuleCode(), transferNo, e.getMessage(), e);
+        }
     }
 
     /**

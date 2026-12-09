@@ -5,10 +5,12 @@ import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.kltb.accounting.api.constant.Constants;
 import com.kltb.accounting.api.request.TransactionPageQueryRequest;
 import com.kltb.accounting.core.domain.enums.TransactionStatusEnum;
 import com.kltb.accounting.core.infrastructure.persistence.entity.TransactionPO;
 import com.kltb.accounting.core.infrastructure.persistence.mapper.TransactionMapper;
+import com.kltb.accounting.core.shared.util.TextUtil;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Repository;
 
@@ -48,7 +50,7 @@ public class TransactionRepository {
                 .eq(TransactionPO::getTxnNo, txnNo)
                 .set(TransactionPO::getStatus, status != null ? status.getCode() : null);
         if (failReason != null) {
-            String safeReason = failReason.length() > 250 ? failReason.substring(0, 247) + "..." : failReason;
+            String safeReason = TextUtil.truncateMessage(failReason, Constants.FAIL_REASON_MAX_LENGTH);
             wrapper.set(TransactionPO::getFailReason, safeReason);
         }
         if (finishTime != null) {

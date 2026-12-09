@@ -1,6 +1,7 @@
 package com.kltb.accounting.core.domain.service;
 
 import cn.hutool.core.util.StrUtil;
+import com.kltb.accounting.api.constant.Constants;
 import com.kltb.accounting.api.constant.ResultCode;
 import com.kltb.accounting.core.domain.enums.*;
 import com.kltb.accounting.core.infrastructure.account.AccountBalanceCalculator;
@@ -12,6 +13,7 @@ import com.kltb.accounting.core.infrastructure.redis.DistributedLockTemplate;
 import com.kltb.accounting.core.infrastructure.redis.RedisKeyConstants;
 import com.kltb.accounting.core.shared.exception.AsyncRetryException;
 import com.kltb.accounting.core.shared.exception.ServiceException;
+import com.kltb.accounting.core.shared.util.TextUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.PessimisticLockingFailureException;
@@ -64,7 +66,7 @@ public class RollbackDomainService {
         String traceNo,
         String failReason) {
 
-        String safeFailReason = truncateFailReason(failReason);
+        String safeFailReason = TextUtil.truncateMessage(failReason, Constants.FAIL_REASON_MAX_LENGTH);
         log.error("[ROLLBACK] 标记事务失败: txnNo={}, voucherNo={}, traceNo={}, reason={}",
             txnNo, voucherNo, traceNo, safeFailReason);
 
@@ -108,7 +110,7 @@ public class RollbackDomainService {
      * @param reason  回滚原因
      */
     public void executeFullJournalRollback(String traceNo, String reason) {
-        String safeReason = truncateFailReason(reason);
+        String safeReason = TextUtil.truncateMessage(reason, Constants.FAIL_REASON_MAX_LENGTH);
         log.warn("[ROLLBACK] 执行整笔流水回滚: traceNo={}, reason={}", traceNo, safeReason);
 
         BusinessRecordPO record = businessRecordRepository.selectByTraceNo(traceNo);
@@ -254,7 +256,7 @@ public class RollbackDomainService {
             // d. 更新事务状态
             if (txnNo != null) {
                 transactionRepository.updateStatusByTxnNo(
-                    txnNo, TransactionStatusEnum.FAILED, truncateFailReason(failReason), LocalDateTime.now());
+                    txnNo, TransactionStatusEnum.FAILED, TextUtil.truncateMessage(failReason, Constants.FAIL_REASON_MAX_LENGTH), LocalDateTime.now());
             }
 
             // e. 联动更新业务流水状态为 FAILED
@@ -548,15 +550,5 @@ public class RollbackDomainService {
         }
 
         return false;
-    }
-
-    /**
-     * 安全截断失败原因，防止超长引起 MySQL DataTruncation 异常
-     */
-    private String truncateFailReason(String reason) {
-        if (reason == null) {
-            return "";
-        }
-        return reason.length() > 250 ? reason.substring(0, 247) + "..." : reason;
     }
 }
