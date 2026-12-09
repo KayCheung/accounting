@@ -50,6 +50,31 @@ public final class Constants {
     public static final String TRADING_CODE_DEDUCT = "DEDUCT";
 
     /**
+     * 日终结转业务线编码（期末结转/日终轧账等系统自动结转凭证使用）
+     */
+    public static final String BUSINESS_CODE_EOD = "EOD";
+
+    /**
+     * 期末结转交易编码（t_accounting_voucher.trading_code 为 NOT NULL 列，禁止写入 null）
+     */
+    public static final String TRADING_CODE_PERIOD_END_TRANSFER = "PERIOD_END_TRANSFER";
+
+    /**
+     * 内部清算支付渠道编码（系统自动凭证无真实支付渠道时兜底）
+     */
+    public static final String PAY_CHANNEL_INTERNAL = "INTERNAL";
+
+    /**
+     * 凭证摘要最大长度（t_accounting_voucher.summary VARCHAR(64)）
+     */
+    public static final int SUMMARY_MAX_LENGTH = 64;
+
+    /**
+     * 失败原因最大长度（t_accounting_voucher / t_period_end_transfer_record 的 fail_reason VARCHAR(255)）
+     */
+    public static final int FAIL_REASON_MAX_LENGTH = 255;
+
+    /**
      * 数据库日期字段 DDL 默认无效起始基准日期 (1970-01-01)
      */
     public static final LocalDate EPOCH_DATE = LocalDate.of(1970, 1, 1);

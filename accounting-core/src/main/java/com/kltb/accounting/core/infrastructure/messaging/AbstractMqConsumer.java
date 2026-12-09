@@ -3,6 +3,7 @@ package com.kltb.accounting.core.infrastructure.messaging;
 
 import com.alibaba.fastjson2.JSON;
 import com.kltb.accounting.core.shared.exception.GenericException;
+import com.kltb.accounting.core.shared.util.TextUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.rocketmq.client.consumer.listener.ConsumeConcurrentlyContext;
@@ -126,7 +127,7 @@ public abstract class AbstractMqConsumer<T> implements MessageListenerConcurrent
 
             // ── 步骤 4：写入失败回执 ──────────────────────────────────────
             String errorCode = extractErrorCode(e);
-            String errorMessage = truncate(e.getMessage(), 255);
+            String errorMessage = TextUtil.truncateMessage(e.getMessage(), 255);
             saveReceipt(messageId, businessKey, consumerGroup, topic,
                     RECEIPT_STATUS_FAILED, errorCode, errorMessage, payload, receivedTime, processedTime);
 
@@ -240,10 +241,10 @@ public abstract class AbstractMqConsumer<T> implements MessageListenerConcurrent
      */
     private String extractErrorCode(Exception e) {
         if (e instanceof GenericException ge) {
-            return truncate(ge.getResultCode().getCode(), 16);
+            return TextUtil.truncateForDb(ge.getResultCode().getCode(), 16);
         }
         // 非业务异常，取类名简称作为错误码，便于排查
-        return truncate(e.getClass().getSimpleName(), 16);
+        return TextUtil.truncateForDb(e.getClass().getSimpleName(), 16);
     }
 
     /**
@@ -258,19 +259,5 @@ public abstract class AbstractMqConsumer<T> implements MessageListenerConcurrent
             return "";
         }
         return new String(message.getBody(), StandardCharsets.UTF_8);
-    }
-
-    /**
-     * 截断字符串，防止超出数据库字段长度限制（仅用于错误码和错误信息）
-     *
-     * @param str       原始字符串
-     * @param maxLength 最大长度
-     * @return 截断后的字符串，str 为 null 时返回空字符串
-     */
-    private String truncate(String str, int maxLength) {
-        if (str == null) {
-            return "";
-        }
-        return str.length() > maxLength ? str.substring(0, maxLength) : str;
     }
 }

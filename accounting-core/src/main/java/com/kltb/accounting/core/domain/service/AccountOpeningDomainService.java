@@ -25,6 +25,7 @@ import com.kltb.accounting.core.infrastructure.redis.DictionaryCacheService;
 import com.kltb.accounting.core.infrastructure.redis.DistributedLockTemplate;
 import com.kltb.accounting.core.infrastructure.redis.RedisKeyConstants;
 import com.kltb.accounting.core.shared.exception.AccountException;
+import com.kltb.accounting.core.shared.util.TextUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -201,7 +202,7 @@ public class AccountOpeningDomainService {
                 String rawAccountName = accountNoGenerator.generateAccountName(template.getAcctNameRule(), ruleContext);
                 final String finalAccountName = (rawAccountName != null)
                         ? rawAccountName
-                        : (ownerId.length() > 32 ? ownerId.substring(0, 32) : ownerId);
+                        : TextUtil.truncateForDb(ownerId, 32);
 
                 return transactionTemplate.execute(status -> {
                     AccountPO newAccount = buildExternalAccount(finalAccountNo, finalAccountName, template, ownerId, customerType, finalActualRequestNo);
