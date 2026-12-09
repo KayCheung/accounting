@@ -73,17 +73,35 @@ export interface AggregateBalanceResponse {
  * 账户变动流水明细实体
  */
 export interface AccountDetailItem {
-  id: number
   accountNo: string
   voucherNo: string
-  tradeNo: string
-  tradeType: string
+  entryId: string
+  txnNo: string
+  traceNo: string
+  subjectCode: string
+  tradeType: number
+  tradeTypeDesc: string
   tradeTime: string
   debitCredit: number
+  changeDirection: number
   amount: number
+  preBalance: number
   postBalance: number
-  digest: string
+  accountingDate: string
+  summary: string
 }
+
+/**
+ * 交易类型选项（与后端 TradeTypeEnum 对齐）
+ */
+export const TRADE_TYPE_OPTIONS: SelectOption<number>[] = [
+  { label: '正常', value: 1, tagType: 'primary' },
+  { label: '调账', value: 2, tagType: 'warning' },
+  { label: '红', value: 3, tagType: 'danger' },
+  { label: '蓝', value: 4, tagType: 'success' },
+  { label: '预冻结', value: 5, tagType: 'info' },
+  { label: '预冻结解冻', value: 6, tagType: 'info' }
+]
 
 /**
  * 账户明细查询入参
@@ -94,7 +112,7 @@ export interface AccountDetailQueryRequest {
   accountNo: string
   startDate?: string
   endDate?: string
-  tradeType?: string
+  tradeType?: number
   debitCredit?: number
 }
 

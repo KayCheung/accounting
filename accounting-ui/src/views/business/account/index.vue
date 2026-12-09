@@ -536,12 +536,19 @@
               <div class="sub-filter-bar">
                 <el-form :model="detailQueryForm" inline size="small">
                   <el-form-item label="交易类型">
-                    <el-input
+                    <el-select
                       v-model="detailQueryForm.tradeType"
-                      placeholder="交易类型"
+                      placeholder="全部"
                       clearable
-                      style="width: 140px;"
-                    />
+                      style="width: 120px;"
+                    >
+                      <el-option
+                        v-for="item in TRADE_TYPE_OPTIONS"
+                        :key="item.value"
+                        :label="item.label"
+                        :value="item.value"
+                      />
+                    </el-select>
                   </el-form-item>
                   <el-form-item label="借贷">
                     <el-select
@@ -572,13 +579,17 @@
                 empty-text="暂无账户变动流水"
               >
                 <el-table-column type="index" label="序号" width="50" align="center" />
-                <el-table-column prop="tradeNo" label="业务交易号" min-width="140" show-overflow-tooltip />
+                <el-table-column prop="traceNo" label="业务交易号" min-width="160" show-overflow-tooltip />
                 <el-table-column prop="voucherNo" label="凭证编号" min-width="140" show-overflow-tooltip>
                   <template #default="{ row }">
                     <span class="code-tag">{{ row.voucherNo }}</span>
                   </template>
                 </el-table-column>
-                <el-table-column prop="tradeType" label="交易类型" width="100" align="center" />
+                <el-table-column prop="tradeType" label="交易类型" width="110" align="center">
+                  <template #default="{ row }">
+                    {{ row.tradeTypeDesc || getTradeTypeLabel(row.tradeType) }}
+                  </template>
+                </el-table-column>
                 <el-table-column prop="debitCredit" label="方向" width="65" align="center">
                   <template #default="{ row }">
                     <el-tag :type="row.debitCredit === 1 ? 'primary' : 'warning'" size="small">
@@ -597,7 +608,7 @@
                   </template>
                 </el-table-column>
                 <el-table-column prop="tradeTime" label="记账时间" width="145" align="center" />
-                <el-table-column prop="digest" label="摘要" min-width="130" show-overflow-tooltip />
+                <el-table-column prop="summary" label="摘要" min-width="150" show-overflow-tooltip />
               </el-table>
 
               <div class="sub-pagination-box">
@@ -1059,6 +1070,7 @@ import {
   ACCOUNT_STATUS_OPTIONS,
   RISK_STATUS_OPTIONS,
   OWNER_TYPE_OPTIONS,
+  TRADE_TYPE_OPTIONS,
   type AccountPageItem,
   type AggregateBalanceResponse,
   type AccountDetailItem,
@@ -1165,6 +1177,12 @@ function getStatusLabel(status: number): string {
 function getRiskLabel(riskStatus: number): string {
   const found = RISK_STATUS_OPTIONS.find((s) => s.value === riskStatus)
   return found ? found.label : '正常'
+}
+
+function getTradeTypeLabel(tradeType?: number): string {
+  if (tradeType === undefined || tradeType === null) return '-'
+  const found = TRADE_TYPE_OPTIONS.find((opt) => opt.value === tradeType)
+  return found ? found.label : String(tradeType)
 }
 
 function getRiskTagType(riskStatus?: number): 'primary' | 'success' | 'warning' | 'info' | 'danger' | '' {
@@ -1280,7 +1298,7 @@ const detailTotal = ref(0)
 const detailPageNo = ref(1)
 const detailPageSize = ref(10)
 const detailQueryForm = reactive({
-  tradeType: '',
+  tradeType: undefined as number | undefined,
   debitCredit: undefined as number | undefined
 })
 
