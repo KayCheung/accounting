@@ -261,6 +261,46 @@ class AuxiliaryLedgerApplicationServiceTest {
     }
 
     @Test
+    @DisplayName("查询交叉对比矩阵选中核算项时仅返回当前核算项的列与数据")
+    void testGetAuxiliaryMatrix_selectedAuxCode_shouldOnlyContainSelectedItem() {
+        AuxiliaryLedgerQueryRequest req = new AuxiliaryLedgerQueryRequest();
+        req.setAuxType("DEPARTMENT");
+        req.setAuxCode("DEPT_TECH");
+        req.setAmountMode("NET");
+
+        AuxiliaryItemStatBO s1 = new AuxiliaryItemStatBO();
+        s1.setAuxCode("DEPT_SALES");
+        s1.setAuxName("销售中心");
+        s1.setTotalAmount(new BigDecimal("2000.00"));
+        s1.setDebitAmount(new BigDecimal("2000.00"));
+        s1.setCreditAmount(BigDecimal.ZERO);
+
+        AuxiliaryItemStatBO s2 = new AuxiliaryItemStatBO();
+        s2.setAuxCode("DEPT_TECH");
+        s2.setAuxName("技术中心");
+        s2.setTotalAmount(new BigDecimal("1000.00"));
+        s2.setDebitAmount(new BigDecimal("1000.00"));
+        s2.setCreditAmount(BigDecimal.ZERO);
+
+        when(auxiliaryRepository.selectDistinctItems(eq("DEPARTMENT"), any(), any(), any()))
+                .thenReturn(List.of(s1, s2));
+
+        AuxiliaryMatrixCellBO cell = new AuxiliaryMatrixCellBO();
+        cell.setSubjectCode("6602");
+        cell.setAuxCode("DEPT_TECH");
+        cell.setAmount(new BigDecimal("1000.00"));
+        cell.setDebitAmount(new BigDecimal("1000.00"));
+        cell.setCreditAmount(BigDecimal.ZERO);
+        when(auxiliaryRepository.selectMatrixCellAmounts(req)).thenReturn(List.of(cell));
+
+        AuxiliaryMatrixResponse matrix = auxiliaryService.getAuxiliaryMatrix(req);
+        assertThat(matrix.getColumns()).hasSize(1);
+        assertThat(matrix.getColumns().get(0).getAuxCode()).isEqualTo("DEPT_TECH");
+        assertThat(matrix.getRows()).hasSize(1);
+        assertThat(matrix.getGrandTotal()).isEqualByComparingTo("1000.00");
+    }
+
+    @Test
     @DisplayName("查询辅助核算科目分布明细测试（含红冲平与贷方绝对值）")
     void testGetAuxiliarySubjectBreakdown() {
         AuxiliaryLedgerQueryRequest req = new AuxiliaryLedgerQueryRequest();

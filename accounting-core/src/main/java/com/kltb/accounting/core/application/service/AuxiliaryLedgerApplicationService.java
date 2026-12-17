@@ -144,8 +144,13 @@ public class AuxiliaryLedgerApplicationService {
         String netDirection = BalanceDirectionEnum.determineDirection(debitTotal, creditTotal).getDesc();
 
         // 计算排名前列的核算项分布（Top 5）
-        List<AuxiliaryItemStatBO> allItems = auxiliaryRepository.selectDistinctItems(
+        List<AuxiliaryItemStatBO> allItems = hasDetailFilters(request)
+                ? buildFilteredItemStats(request)
+                : auxiliaryRepository.selectDistinctItems(
                 request.getAuxType(), request.getStartDate(), request.getEndDate(), request.getVoucherStatus());
+        if (allItems == null) {
+            allItems = Collections.emptyList();
+        }
 
         List<AuxiliaryItemShareResponse> topItems = new ArrayList<>();
         int count = 0;
@@ -189,9 +194,17 @@ public class AuxiliaryLedgerApplicationService {
                 ? request.getAmountMode().toUpperCase() : "NET";
         boolean isGrossMode = "GROSS".equals(amountMode);
 
-        // 1. 获取动态列（该核算类别下所有的核算项）
-        List<AuxiliaryItemResponse> columns = getAuxiliaryItems(
+        // 1. 获取动态列（该核算类别下所有的核算项，并按当前选中的核算项与筛选结果收窄）
+        List<AuxiliaryItemResponse> allColumns = getAuxiliaryItems(
                 request.getAuxType(), request.getStartDate(), request.getEndDate(), request.getVoucherStatus());
+        String filterAuxCode = normalizeAuxCode(request.getAuxCode());
+        List<AuxiliaryItemResponse> columns = new ArrayList<>();
+        for (AuxiliaryItemResponse column : allColumns) {
+            if (filterAuxCode != null && !filterAuxCode.equals(column.getAuxCode())) {
+                continue;
+            }
+            columns.add(column);
+        }
 
         // 2. 获取单元格金额列表
         List<AuxiliaryMatrixCellBO> cells = auxiliaryRepository.selectMatrixCellAmounts(request);
@@ -205,6 +218,33 @@ public class AuxiliaryLedgerApplicationService {
                     .grandNetTotal(BigDecimal.ZERO)
                     .amountMode(amountMode)
                     .build();
+        }
+
+        // 2.1 仅保留当前矩阵结果中实际出现的核算项列，避免选中核算项或关键字/科目筛选后仍显示其他核算项
+        Set<String> cellAuxCodes = new LinkedHashSet<>();
+        for (AuxiliaryMatrixCellBO cell : cells) {
+            if (StrUtil.isNotBlank(cell.getAuxCode())) {
+                cellAuxCodes.add(cell.getAuxCode().trim());
+            }
+        }
+        if (!cellAuxCodes.isEmpty()) {
+            List<AuxiliaryItemResponse> narrowedColumns = new ArrayList<>();
+            Set<String> addedCodes = new HashSet<>();
+            for (AuxiliaryItemResponse column : columns) {
+                if (cellAuxCodes.contains(column.getAuxCode())) {
+                    narrowedColumns.add(column);
+                    addedCodes.add(column.getAuxCode());
+                }
+            }
+            for (String cellAuxCode : cellAuxCodes) {
+                if (addedCodes.add(cellAuxCode)) {
+                    narrowedColumns.add(AuxiliaryItemResponse.builder()
+                            .auxCode(cellAuxCode)
+                            .auxName(resolveAuxName(request.getAuxType(), cellAuxCode, null))
+                            .build());
+                }
+            }
+            columns = narrowedColumns;
         }
 
         // 3. 预加载所有科目信息，用于组装科目名称与账类
@@ -475,5 +515,65 @@ public class AuxiliaryLedgerApplicationService {
             }
         }
         return null;
+    }
+
+    private String normalizeAuxCode(String auxCode) {
+        if (StrUtil.isBlank(auxCode)) {
+            return null;
+        }
+        String trimmed = auxCode.trim();
+        if ("ALL".equalsIgnoreCase(trimmed)) {
+            return null;
+        }
+        return trimmed;
+    }
+
+    private boolean hasDetailFilters(AuxiliaryLedgerQueryRequest request) {
+        return normalizeAuxCode(request.getAuxCode()) != null
+                || StrUtil.isNotBlank(request.getSubjectCode())
+                || request.getSubjectCategory() != null
+                || StrUtil.isNotBlank(request.getKeyword());
+    }
+
+    /**
+     * 按当前筛选条件汇总核算项发生额（用于 KPI Top 核算项占比，避免忽略科目/关键字/选中项条件）
+     */
+    private List<AuxiliaryItemStatBO> buildFilteredItemStats(AuxiliaryLedgerQueryRequest request) {
+        List<AuxiliaryItemStatBO> baseItems = auxiliaryRepository.selectDistinctItems(
+                request.getAuxType(), request.getStartDate(), request.getEndDate(), request.getVoucherStatus());
+        Map<String, String> nameMap = new HashMap<>();
+        if (baseItems != null) {
+            for (AuxiliaryItemStatBO stat : baseItems) {
+                if (stat.getAuxCode() != null && stat.getAuxCode().trim().length() > 0) {
+                    nameMap.putIfAbsent(stat.getAuxCode().trim(), stat.getAuxName());
+                }
+            }
+        }
+
+        Map<String, BigDecimal> amountMap = new LinkedHashMap<>();
+        List<AuxiliaryMatrixCellBO> cells = auxiliaryRepository.selectMatrixCellAmounts(request);
+        if (cells != null) {
+            for (AuxiliaryMatrixCellBO cell : cells) {
+                if (StrUtil.isBlank(cell.getAuxCode())) {
+                    continue;
+                }
+                String code = cell.getAuxCode().trim();
+                BigDecimal amount = cell.getAmount() != null ? cell.getAmount() : BigDecimal.ZERO;
+                amountMap.merge(code, amount, BigDecimal::add);
+            }
+        }
+
+        List<AuxiliaryItemStatBO> result = new ArrayList<>();
+        for (Map.Entry<String, BigDecimal> entry : amountMap.entrySet()) {
+            AuxiliaryItemStatBO stat = new AuxiliaryItemStatBO();
+            stat.setAuxCode(entry.getKey());
+            stat.setAuxName(nameMap.get(entry.getKey()));
+            stat.setTotalAmount(entry.getValue());
+            result.add(stat);
+        }
+        result.sort(Comparator.comparing(
+                stat -> stat.getTotalAmount() != null ? stat.getTotalAmount() : BigDecimal.ZERO,
+                Comparator.reverseOrder()));
+        return result;
     }
 }

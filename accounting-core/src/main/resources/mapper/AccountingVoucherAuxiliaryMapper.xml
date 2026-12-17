@@ -118,6 +118,9 @@
         LEFT JOIN t_accounting_voucher_entry e ON a.entry_id = e.entry_id AND e.is_delete = 0
         WHERE a.aux_type = #{auxType}
           AND a.is_delete = 0
+          <if test="auxCode != null and auxCode != '' and auxCode != 'ALL'">
+              AND a.aux_code = #{auxCode}
+          </if>
           <if test="startDate != null">
               AND a.accounting_date &gt;= #{startDate}
           </if>

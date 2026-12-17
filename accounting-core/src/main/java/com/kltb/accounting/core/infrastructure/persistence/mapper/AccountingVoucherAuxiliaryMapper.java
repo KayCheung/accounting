@@ -49,6 +49,7 @@ public interface AccountingVoucherAuxiliaryMapper extends BaseMapper<AccountingV
      */
     List<AuxiliaryMatrixCellBO> selectMatrixCellAmounts(
             @Param("auxType") String auxType,
+            @Param("auxCode") String auxCode,
             @Param("startDate") LocalDate startDate,
             @Param("endDate") LocalDate endDate,
             @Param("subjectCode") String subjectCode,

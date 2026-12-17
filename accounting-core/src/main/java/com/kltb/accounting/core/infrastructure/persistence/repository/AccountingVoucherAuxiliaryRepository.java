@@ -70,6 +70,7 @@ public class AccountingVoucherAuxiliaryRepository {
         }
         List<AuxiliaryMatrixCellBO> list = auxiliaryMapper.selectMatrixCellAmounts(
                 request.getAuxType(),
+                request.getAuxCode(),
                 request.getStartDate(),
                 request.getEndDate(),
                 request.getSubjectCode(),

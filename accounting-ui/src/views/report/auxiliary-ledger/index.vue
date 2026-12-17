@@ -878,8 +878,9 @@ const currentPeriodDesc = computed(() => {
 
 // ==================== 业务方法 ====================
 
-function handleDateRangeChange(val: [string, string]) {
+async function handleDateRangeChange(val: [string, string]) {
   if (val && val.length === 2) {
+    await loadAuxItems()
     loadAllData()
   }
 }
@@ -898,16 +899,20 @@ function handleSelectAuxItem(code: string) {
   loadAllData()
 }
 
-function handleSearch() {
+async function handleSearch() {
+  pageNo.value = 1
+  await loadAuxItems()
   loadAllData()
 }
 
-function handleReset() {
+async function handleReset() {
   dateRange.value = [startStr, endStr]
   queryForm.subjectCategory = undefined
   queryForm.voucherStatus = undefined
   queryForm.keyword = ''
   selectedAuxCode.value = 'ALL'
+  pageNo.value = 1
+  await loadAuxItems()
   loadAllData()
 }
 
@@ -953,7 +958,7 @@ async function loadAuxTypes() {
 async function loadAuxItems() {
   try {
     if (queryForm.auxType) {
-      dictStore.loadDict(queryForm.auxType).catch(() => {})
+      await dictStore.loadDict(queryForm.auxType).catch(() => {})
     }
     const items = await getAuxiliaryItems({
       auxType: queryForm.auxType,
@@ -979,6 +984,9 @@ async function loadAuxItems() {
       }
     }
     auxItems.value = Array.from(itemMap.values())
+    if (selectedAuxCode.value !== 'ALL' && !auxItems.value.some((item) => item.auxCode === selectedAuxCode.value)) {
+      selectedAuxCode.value = 'ALL'
+    }
   } catch (err: any) {
     console.error('加载核算项目失败:', err)
   }
