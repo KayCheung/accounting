@@ -763,6 +763,11 @@ public class JournalingApplicationService {
                 } else if (voucher.getStatus() == VoucherStatusEnum.POSTING) {
                     // 检查是否所有非缓冲分录实际已全部过账，或满足缓冲记账消峰完成条件
                     boolean logicallySuccess = isJournalLogicallySuccess(voucher.getVoucherNo());
+                    if (!logicallySuccess) {
+                        // 已有部分分录入账时，只补尚未入账且明细一致的分录。尚未开始过账的不自动重放。
+                        logicallySuccess = postingApplicationService.resumePartialPosting(voucher.getVoucherNo())
+                                && isJournalLogicallySuccess(voucher.getVoucherNo());
+                    }
                     if (logicallySuccess) {
                         log.info("[RECONCILE] 记账流水满足成功条件(非缓冲已过账+缓冲已入队)，补齐状态联动: voucherNo={}", voucher.getVoucherNo());
                         markJournalAndTransactionSuccess(traceNo, voucher.getTxnNo());

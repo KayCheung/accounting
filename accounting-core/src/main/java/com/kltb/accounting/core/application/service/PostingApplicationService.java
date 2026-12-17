@@ -254,6 +254,80 @@ public class PostingApplicationService {
     }
 
     /**
+     * 过账中的凭证已有部分分录入账时，只补记尚未入账的非缓冲分录。
+     * 没有任何已过账分录时不自动开账。明细不一致时拒绝。
+     *
+     * @return true 表示本次补记了未过账分录
+     */
+    public boolean resumePartialPosting(String voucherNo) {
+        if (StrUtil.isBlank(voucherNo)) {
+            throw new ServiceException(ResultCode.PARAM_ERROR, "凭证号不能为空");
+        }
+        String lockKey = RedisKeyConstants.Lock.Voucher.voucherMutex(voucherNo);
+        Boolean resumed = distributedLockTemplate.execute(lockKey, 0, 60, () ->
+                transactionTemplate.execute(status -> {
+                    AccountingVoucherPO voucher = accountingVoucherRepository.selectByVoucherNoSimple(voucherNo);
+                    if (voucher == null) {
+                        throw new ServiceException(ResultCode.VOUCHER_NOT_FOUND, "凭证不存在: " + voucherNo);
+                    }
+                    if (voucher.getStatus() != VoucherStatusEnum.POSTING) {
+                        return false;
+                    }
+                    if (StrUtil.isNotBlank(voucher.getOrigVoucherNo())) {
+                        throw new ServiceException(ResultCode.VOUCHER_STATUS_ILLEGAL,
+                                "反向凭证禁止掉单补记: " + voucherNo);
+                    }
+                    List<AccountingVoucherPO> reversals = accountingVoucherRepository.selectReversalByOrig(voucherNo);
+                    if (reversals != null && !reversals.isEmpty()) {
+                        throw new ServiceException(ResultCode.VOUCHER_STATUS_ILLEGAL,
+                                "已存在反向凭证，禁止掉单补记: " + voucherNo);
+                    }
+
+                    List<AccountingVoucherEntryPO> allEntries = accountingVoucherRepository
+                            .selectEntriesByVoucherNo(voucherNo);
+                    if (allEntries == null) {
+                        allEntries = List.of();
+                    }
+                    List<AccountingVoucherEntryPO> nonBufferEntries = allEntries.stream()
+                            .filter(entry -> entry.getBuffered() == null || entry.getBuffered() != 1)
+                            .collect(Collectors.toList());
+                    boolean anyPosted = nonBufferEntries.stream()
+                            .anyMatch(entry -> entry.getStatus() == VoucherEntryStatusEnum.POSTED);
+                    List<AccountingVoucherEntryPO> pendingEntries = nonBufferEntries.stream()
+                            .filter(entry -> entry.getStatus() != VoucherEntryStatusEnum.POSTED)
+                            .collect(Collectors.toList());
+                    if (!anyPosted || pendingEntries.isEmpty()) {
+                        return false;
+                    }
+                    assertEntryDetailConsistency(voucherNo, nonBufferEntries);
+
+                    pendingEntries.sort(Comparator.comparing(AccountingVoucherEntryPO::getAccountNo,
+                            Comparator.nullsLast(String::compareTo)));
+                    postingDomainService.executeRealTimePosting(voucher, pendingEntries);
+                    asyncPostingDomainService.confirmOpenAttempts(pendingEntries.stream()
+                            .map(AccountingVoucherEntryPO::getEntryId)
+                            .collect(Collectors.toList()));
+
+                    boolean hasBuffer = allEntries.stream()
+                            .anyMatch(entry -> entry.getBuffered() != null && entry.getBuffered() == 1);
+                    if (!hasBuffer) {
+                        voucher.setStatus(VoucherStatusEnum.POSTED);
+                        voucher.setPostTime(LocalDateTime.now());
+                        accountingVoucherRepository.updateById(voucher);
+                        if (StrUtil.isNotBlank(voucher.getTxnNo())) {
+                            transactionRepository.updateStatusByTxnNo(
+                                    voucher.getTxnNo(),
+                                    TransactionStatusEnum.SUCCESS,
+                                    null,
+                                    LocalDateTime.now());
+                        }
+                    }
+                    return true;
+                }));
+        return Boolean.TRUE.equals(resumed);
+    }
+
+    /**
      * 查询过账状态
      */
     public PostingExecuteResponse getPostingStatus(String voucherNo) {

@@ -667,8 +667,49 @@ class JournalingApplicationServiceTest {
 
         assertThat(overview).isNotNull();
         verify(postingApplicationService, never()).executePosting(any());
+        verify(postingApplicationService, never()).resumePartialPosting(anyString());
         verify(rollbackDomainService, never()).executeFullJournalRollback(any(), any());
         verify(businessRecordRepository, never()).updateStatusByTraceNo(eq(traceNo), eq(BusinessRecordStatusEnum.SUCCESS));
+    }
+
+    @Test
+    @DisplayName("reconcileHangingJournal: 过账中且部分分录已入账时补记剩余分录")
+    void reconcileHangingJournal_shouldResumePartialPosting() {
+        String traceNo = "LOAN_DISBURSE_L202612030000001002";
+        BusinessRecordPO record = new BusinessRecordPO();
+        record.setTraceNo(traceNo);
+        record.setTraceSeq(1);
+        record.setStatus(BusinessRecordStatusEnum.PROCESSING);
+        when(businessRecordRepository.selectByTraceNo(traceNo)).thenReturn(record);
+
+        AccountingVoucherPO voucher = new AccountingVoucherPO();
+        voucher.setVoucherNo("PAY20261216000001");
+        voucher.setTxnNo("TXN20261216000001");
+        voucher.setStatus(VoucherStatusEnum.POSTING);
+        when(accountingVoucherRepository.selectByTraceNo(traceNo)).thenReturn(List.of(voucher));
+
+        AccountingVoucherEntryPO posted = new AccountingVoucherEntryPO();
+        posted.setEntryId("ENT_POSTED");
+        posted.setBuffered(0);
+        posted.setStatus(VoucherEntryStatusEnum.POSTED);
+        AccountingVoucherEntryPO pending = new AccountingVoucherEntryPO();
+        pending.setEntryId("ENT_PENDING");
+        pending.setBuffered(0);
+        pending.setStatus(VoucherEntryStatusEnum.PENDING);
+        AccountingVoucherEntryPO postedLater = new AccountingVoucherEntryPO();
+        postedLater.setEntryId("ENT_PENDING");
+        postedLater.setBuffered(0);
+        postedLater.setStatus(VoucherEntryStatusEnum.POSTED);
+        when(accountingVoucherRepository.selectEntriesByVoucherNo("PAY20261216000001"))
+                .thenReturn(List.of(posted, pending), List.of(posted, postedLater));
+        when(postingApplicationService.resumePartialPosting("PAY20261216000001")).thenReturn(true);
+
+        service.reconcileHangingJournal(traceNo);
+
+        verify(postingApplicationService).resumePartialPosting("PAY20261216000001");
+        verify(postingApplicationService, never()).executePosting(any());
+        verify(businessRecordRepository).updateStatusByTraceNo(traceNo, BusinessRecordStatusEnum.SUCCESS);
+        verify(rollbackDomainService, never()).executeFullJournalRollback(any(), any());
     }
 
     @Test

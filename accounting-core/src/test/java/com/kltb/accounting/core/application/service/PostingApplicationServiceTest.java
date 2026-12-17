@@ -386,4 +386,46 @@ class PostingApplicationServiceTest {
         assertThat(voucher.getVersion()).isEqualTo(5);
         verify(accountingVoucherRepository).updateById(voucher);
     }
+
+    @Test
+    @DisplayName("resumePartialPosting: 过账中只补未入账分录，并推进凭证为已过账")
+    void resumePartialPosting_shouldPostOnlyPendingEntry() {
+        String voucherNo = "PAY20261216000001";
+        AccountingVoucherPO voucher = new AccountingVoucherPO();
+        voucher.setVoucherNo(voucherNo);
+        voucher.setStatus(VoucherStatusEnum.POSTING);
+        voucher.setTxnNo("TXN_PART");
+        voucher.setVersion(3);
+
+        AccountingVoucherEntryPO posted = new AccountingVoucherEntryPO();
+        posted.setEntryId("ENT_POSTED");
+        posted.setAccountNo("ACC_OUT");
+        posted.setBuffered(0);
+        posted.setStatus(com.kltb.accounting.core.domain.enums.VoucherEntryStatusEnum.POSTED);
+        AccountingVoucherEntryPO pending = new AccountingVoucherEntryPO();
+        pending.setEntryId("ENT_PENDING");
+        pending.setAccountNo("ACC_INNER");
+        pending.setBuffered(0);
+        pending.setStatus(com.kltb.accounting.core.domain.enums.VoucherEntryStatusEnum.PENDING);
+
+        when(accountingVoucherRepository.selectByVoucherNoSimple(voucherNo)).thenReturn(voucher);
+        when(accountingVoucherRepository.selectReversalByOrig(voucherNo)).thenReturn(Collections.emptyList());
+        when(accountingVoucherRepository.selectEntriesByVoucherNo(voucherNo)).thenReturn(List.of(posted, pending));
+        com.kltb.accounting.core.infrastructure.persistence.entity.AccountDetailPO detail =
+                new com.kltb.accounting.core.infrastructure.persistence.entity.AccountDetailPO();
+        detail.setEntryId("ENT_POSTED");
+        when(accountDetailRepository.selectByVoucherNo(voucherNo)).thenReturn(List.of(detail));
+
+        boolean resumed = postingApplicationService.resumePartialPosting(voucherNo);
+
+        assertThat(resumed).isTrue();
+        ArgumentCaptor<List<AccountingVoucherEntryPO>> entriesCaptor = ArgumentCaptor.forClass(List.class);
+        verify(postingDomainService).executeRealTimePosting(eq(voucher), entriesCaptor.capture());
+        assertThat(entriesCaptor.getValue()).containsExactly(pending);
+        verify(accountingVoucherRepository, never()).claimForPosting(anyString());
+        assertThat(voucher.getStatus()).isEqualTo(VoucherStatusEnum.POSTED);
+        assertThat(voucher.getVersion()).isEqualTo(3);
+        verify(transactionRepository).updateStatusByTxnNo(eq("TXN_PART"),
+                eq(com.kltb.accounting.core.domain.enums.TransactionStatusEnum.SUCCESS), any(), any());
+    }
 }
