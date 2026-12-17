@@ -199,8 +199,9 @@ public class VoucheringApplicationService {
             }
         }
 
-        // 4. 借贷平衡校验
+        // 4. 借贷平衡校验，并核对流水金额与分录合计
         voucheringDomainService.validateDebitCreditBalance(entries);
+        voucheringDomainService.validateRecordAmountMatchesEntries(journal.getAmount(), entries);
 
         // 5. 在统一事务中完成所有持久化操作（P1-1 修复）
         String voucherNo = transactionTemplate.execute(status -> {

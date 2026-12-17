@@ -213,6 +213,63 @@ public class VoucheringDomainService {
     }
 
     /**
+     * 流水金额必须等于分录借方合计，且借贷已经平衡。
+     * 不一致说明入账规则漏配了款项，或提交记账时金额写错。
+     */
+    public void validateRecordAmountMatchesEntries(BigDecimal recordAmount, List<VoucherEntryData> entries) {
+        BigDecimal totalDebit = BigDecimal.ZERO;
+        BigDecimal totalCredit = BigDecimal.ZERO;
+        if (entries != null) {
+            for (VoucherEntryData entry : entries) {
+                BigDecimal amount = entry.getAmount() == null ? BigDecimal.ZERO : entry.getAmount();
+                if (entry.getDebitCredit() != null && entry.getDebitCredit() == 1) {
+                    totalDebit = totalDebit.add(amount);
+                } else if (entry.getDebitCredit() != null && entry.getDebitCredit() == 2) {
+                    totalCredit = totalCredit.add(amount);
+                }
+            }
+        }
+        assertRecordAmountMatches(recordAmount, totalDebit, totalCredit);
+    }
+
+    /**
+     * 过账前按已落库分录再核对一次流水金额。
+     */
+    public void validateRecordAmountMatchesVoucherEntries(BigDecimal recordAmount,
+                                                          List<AccountingVoucherEntryPO> entries) {
+        BigDecimal totalDebit = BigDecimal.ZERO;
+        BigDecimal totalCredit = BigDecimal.ZERO;
+        if (entries != null) {
+            for (AccountingVoucherEntryPO entry : entries) {
+                BigDecimal amount = entry.getAmount() == null ? BigDecimal.ZERO : entry.getAmount();
+                if (entry.getDebitCredit() == DebitCreditEnum.DEBIT) {
+                    totalDebit = totalDebit.add(amount);
+                } else if (entry.getDebitCredit() == DebitCreditEnum.CREDIT) {
+                    totalCredit = totalCredit.add(amount);
+                }
+            }
+        }
+        assertRecordAmountMatches(recordAmount, totalDebit, totalCredit);
+    }
+
+    private void assertRecordAmountMatches(BigDecimal recordAmount, BigDecimal totalDebit, BigDecimal totalCredit) {
+        if (recordAmount == null) {
+            throw new AccountException(ResultCode.VOUCHER_NOT_BALANCED, "流水金额为空，拒绝入账");
+        }
+        if (totalDebit.compareTo(totalCredit) != 0) {
+            throw new AccountException(ResultCode.VOUCHER_NOT_BALANCED,
+                    "分录借贷不平衡，拒绝入账: 借方合计=" + totalDebit.toPlainString()
+                            + ", 贷方合计=" + totalCredit.toPlainString());
+        }
+        if (recordAmount.compareTo(totalDebit) != 0) {
+            throw new AccountException(ResultCode.VOUCHER_NOT_BALANCED,
+                    "流水金额与分录合计不一致，拒绝入账: 流水金额=" + recordAmount.toPlainString()
+                            + ", 分录合计=" + totalDebit.toPlainString()
+                            + "。请核对入账规则是否漏配款项，或提交记账的金额是否错误");
+        }
+    }
+
+    /**
      * 写入凭证 + 分录（不开启事务，由 Application Service 控制事务边界）
      * P1-1 修复：不做 save 以外的操作，事务由上层控制
      * P1-5 修复：voucherType 从 rule.getVoucherType() 获取

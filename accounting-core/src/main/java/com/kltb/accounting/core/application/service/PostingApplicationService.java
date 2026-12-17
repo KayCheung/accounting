@@ -11,6 +11,7 @@ import com.kltb.accounting.core.domain.enums.VoucherEntryStatusEnum;
 import com.kltb.accounting.core.domain.enums.VoucherStatusEnum;
 import com.kltb.accounting.core.domain.service.AsyncPostingDomainService;
 import com.kltb.accounting.core.domain.service.PostingDomainService;
+import com.kltb.accounting.core.domain.service.VoucheringDomainService;
 import com.kltb.accounting.core.domain.service.RollbackDomainService;
 import com.kltb.accounting.core.infrastructure.account.AccountValidator;
 import com.kltb.accounting.core.infrastructure.persistence.entity.AccountPO;
@@ -51,6 +52,7 @@ public class PostingApplicationService {
 
     private final PostingDomainService postingDomainService;
     private final AsyncPostingDomainService asyncPostingDomainService;
+    private final VoucheringDomainService voucheringDomainService;
     private final RollbackDomainService rollbackDomainService;
     private final AccountingVoucherRepository accountingVoucherRepository;
     private final AccountRepository accountRepository;
@@ -115,9 +117,13 @@ public class PostingApplicationService {
                                     + ", 当前状态=" + (voucher.getStatus() != null ? voucher.getStatus().getDesc() : "null"));
                 }
 
-                List<AccountingVoucherEntryPO> allEntries = accountingVoucherRepository
-                        .selectEntriesByVoucherNo(voucherNo)
-                        .stream()
+                List<AccountingVoucherEntryPO> voucherEntries = accountingVoucherRepository
+                        .selectEntriesByVoucherNo(voucherNo);
+                if (voucherEntries == null) {
+                    voucherEntries = List.of();
+                }
+                voucheringDomainService.validateRecordAmountMatchesVoucherEntries(voucher.getAmount(), voucherEntries);
+                List<AccountingVoucherEntryPO> allEntries = voucherEntries.stream()
                         .filter(e -> e.getBuffered() == null || e.getBuffered() != 1)
                         .collect(Collectors.toList());
                 assertEntryDetailConsistency(voucherNo, allEntries);
@@ -288,6 +294,7 @@ public class PostingApplicationService {
                     if (allEntries == null) {
                         allEntries = List.of();
                     }
+                    voucheringDomainService.validateRecordAmountMatchesVoucherEntries(voucher.getAmount(), allEntries);
                     List<AccountingVoucherEntryPO> nonBufferEntries = allEntries.stream()
                             .filter(entry -> entry.getBuffered() == null || entry.getBuffered() != 1)
                             .collect(Collectors.toList());

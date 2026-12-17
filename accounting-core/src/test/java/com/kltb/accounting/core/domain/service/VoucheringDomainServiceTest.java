@@ -88,6 +88,20 @@ class VoucheringDomainServiceTest {
     }
 
     @Test
+    @DisplayName("流水金额与分录合计不一致时拒绝入账")
+    void validateRecordAmount_mismatch_shouldThrow() {
+        List<VoucherEntryData> entries = List.of(
+                new VoucherEntryData("E1", "VOU1", 1, "1001", "A001", 1, new BigDecimal("100"), "CNY", "test", LocalDate.now(), Boolean.FALSE, Boolean.FALSE),
+                new VoucherEntryData("E2", "VOU1", 2, "2001", "A001", 2, new BigDecimal("100"), "CNY", "test", LocalDate.now(), Boolean.FALSE, Boolean.FALSE)
+        );
+        assertThatThrownBy(() -> voucheringDomainService.validateRecordAmountMatchesEntries(new BigDecimal("103.55"), entries))
+                .isInstanceOf(AccountException.class)
+                .hasMessageContaining("流水金额与分录合计不一致")
+                .hasMessageContaining("103.55")
+                .hasMessageContaining("100");
+    }
+
+    @Test
     @DisplayName("借贷平衡校验: 多借多贷平衡")
     void validateBalance_multiDebitMultiCredit_balanced() {
         List<VoucherEntryData> entries = List.of(

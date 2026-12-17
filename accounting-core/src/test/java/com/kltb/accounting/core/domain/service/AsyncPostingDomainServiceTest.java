@@ -54,6 +54,10 @@ class AsyncPostingDomainServiceTest {
     @Mock private com.kltb.accounting.core.infrastructure.redis.DistributedLockTemplate distributedLockTemplate;
     @Mock private org.springframework.transaction.support.TransactionTemplate transactionTemplate;
 
+    @Mock private VoucheringDomainService voucheringDomainService;
+    @Mock private PostingDomainService postingDomainService;
+    @Mock private com.kltb.accounting.core.infrastructure.config.MessagingFeatureProperties messagingFeatureProperties;
+
     @InjectMocks private AsyncPostingDomainService asyncPostingDomainService;
 
     @Test

@@ -56,6 +56,9 @@ class PostingApplicationServiceTest {
     private AsyncPostingDomainService asyncPostingDomainService;
 
     @Mock
+    private com.kltb.accounting.core.domain.service.VoucheringDomainService voucheringDomainService;
+
+    @Mock
     private RollbackDomainService rollbackDomainService;
 
     @Mock
@@ -102,6 +105,17 @@ class PostingApplicationServiceTest {
         lenient().when(rollbackDomainService.isRetryable(any())).thenReturn(false);
         lenient().when(accountDetailRepository.selectByVoucherNo(anyString())).thenReturn(Collections.emptyList());
         lenient().when(accountingVoucherRepository.claimForPosting(anyString())).thenReturn(1);
+        lenient().doCallRealMethod().when(voucheringDomainService)
+                .validateRecordAmountMatchesVoucherEntries(any(), any());
+    }
+
+    private void matchAmount(AccountingVoucherPO voucher, AccountingVoucherEntryPO debit, AccountingVoucherEntryPO credit) {
+        java.math.BigDecimal amount = new java.math.BigDecimal("100");
+        voucher.setAmount(amount);
+        debit.setAmount(amount);
+        debit.setDebitCredit(com.kltb.accounting.core.domain.enums.DebitCreditEnum.DEBIT);
+        credit.setAmount(amount);
+        credit.setDebitCredit(com.kltb.accounting.core.domain.enums.DebitCreditEnum.CREDIT);
     }
 
     @Test
@@ -126,6 +140,7 @@ class PostingApplicationServiceTest {
         entry2.setAccountNo("ACC002");
         entry2.setUnilateral(1); // 实时
         entry2.setBuffered(0);
+        matchAmount(voucher, entry1, entry2);
 
         when(accountingVoucherRepository.selectByVoucherNoSimple(voucherNo)).thenReturn(voucher);
         when(accountingVoucherRepository.selectEntriesByVoucherNo(voucherNo)).thenReturn(List.of(entry1, entry2));
@@ -170,9 +185,13 @@ class PostingApplicationServiceTest {
         entry1.setEntryId("ENTRY001");
         entry1.setVoucherNo(voucherNo);
         entry1.setAccountNo("ACC001");
+        AccountingVoucherEntryPO entry2 = new AccountingVoucherEntryPO();
+        entry2.setEntryId("ENTRY002");
+        entry2.setAccountNo("ACC001");
+        matchAmount(voucher, entry1, entry2);
 
         when(accountingVoucherRepository.selectByVoucherNoSimple(voucherNo)).thenReturn(voucher);
-        when(accountingVoucherRepository.selectEntriesByVoucherNo(voucherNo)).thenReturn(List.of(entry1));
+        when(accountingVoucherRepository.selectEntriesByVoucherNo(voucherNo)).thenReturn(List.of(entry1, entry2));
 
         // 批量查询返回空列表，表示 ACC001 并不存在
         when(accountRepository.selectByAccountNos(List.of("ACC001"))).thenReturn(Collections.emptyList());
@@ -197,9 +216,13 @@ class PostingApplicationServiceTest {
         entry1.setEntryId("ENTRY001");
         entry1.setVoucherNo(voucherNo);
         entry1.setAccountNo("ACC001");
+        AccountingVoucherEntryPO entry2 = new AccountingVoucherEntryPO();
+        entry2.setEntryId("ENTRY002");
+        entry2.setAccountNo("ACC001");
+        matchAmount(voucher, entry1, entry2);
 
         when(accountingVoucherRepository.selectByVoucherNoSimple(voucherNo)).thenReturn(voucher);
-        when(accountingVoucherRepository.selectEntriesByVoucherNo(voucherNo)).thenReturn(List.of(entry1));
+        when(accountingVoucherRepository.selectEntriesByVoucherNo(voucherNo)).thenReturn(List.of(entry1, entry2));
 
         AccountPO acc1 = new AccountPO();
         acc1.setAccountNo("ACC001");
@@ -227,9 +250,13 @@ class PostingApplicationServiceTest {
         entry1.setEntryId("ENTRY001");
         entry1.setVoucherNo(voucherNo);
         entry1.setAccountNo(null);
+        AccountingVoucherEntryPO entry2 = new AccountingVoucherEntryPO();
+        entry2.setEntryId("ENTRY002");
+        entry2.setAccountNo("ACC001");
+        matchAmount(voucher, entry1, entry2);
 
         when(accountingVoucherRepository.selectByVoucherNoSimple(voucherNo)).thenReturn(voucher);
-        when(accountingVoucherRepository.selectEntriesByVoucherNo(voucherNo)).thenReturn(List.of(entry1));
+        when(accountingVoucherRepository.selectEntriesByVoucherNo(voucherNo)).thenReturn(List.of(entry1, entry2));
 
         PostingExecuteRequest req = new PostingExecuteRequest();
         req.setVoucherNo(voucherNo);
@@ -291,6 +318,7 @@ class PostingApplicationServiceTest {
         asyncEntry.setAccountNo("ACC_002");
         asyncEntry.setUnilateral(0); // 异步
         asyncEntry.setBuffered(0);
+        matchAmount(voucher, realEntry, asyncEntry);
 
         when(accountingVoucherRepository.selectByVoucherNoSimple(voucherNo)).thenReturn(voucher);
         when(accountingVoucherRepository.selectEntriesByVoucherNo(voucherNo)).thenReturn(List.of(realEntry, asyncEntry));
@@ -358,6 +386,7 @@ class PostingApplicationServiceTest {
         pending.setUnilateral(0);
         pending.setBuffered(0);
         pending.setStatus(com.kltb.accounting.core.domain.enums.VoucherEntryStatusEnum.FAILED);
+        matchAmount(voucher, posted, pending);
 
         when(accountingVoucherRepository.selectByVoucherNoSimple(voucherNo)).thenReturn(voucher);
         when(accountingVoucherRepository.selectEntriesByVoucherNo(voucherNo)).thenReturn(List.of(posted, pending));
@@ -407,6 +436,7 @@ class PostingApplicationServiceTest {
         pending.setAccountNo("ACC_INNER");
         pending.setBuffered(0);
         pending.setStatus(com.kltb.accounting.core.domain.enums.VoucherEntryStatusEnum.PENDING);
+        matchAmount(voucher, posted, pending);
 
         when(accountingVoucherRepository.selectByVoucherNoSimple(voucherNo)).thenReturn(voucher);
         when(accountingVoucherRepository.selectReversalByOrig(voucherNo)).thenReturn(Collections.emptyList());

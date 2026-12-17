@@ -62,6 +62,7 @@ public class AsyncPostingDomainService {
     private final TransactionTemplate transactionTemplate;
     private final PostingDomainService postingDomainService;
     private final MessagingFeatureProperties messagingFeatureProperties;
+    private final VoucheringDomainService voucheringDomainService;
 
     private static final String POSTING_TOPIC = "posting_topic";
     private static final String POSTING_TAG = "POSTING_ENTRY";
@@ -188,6 +189,7 @@ public class AsyncPostingDomainService {
         if (entries == null) {
             entries = List.of();
         }
+        voucheringDomainService.validateRecordAmountMatchesVoucherEntries(voucher.getAmount(), entries);
         List<AccountingVoucherEntryPO> pending = new java.util.ArrayList<>();
         for (AccountingVoucherEntryPO entry : entries) {
             if (entry.getBuffered() != null && entry.getBuffered() == 1) {
@@ -318,6 +320,8 @@ public class AsyncPostingDomainService {
             throw new ServiceException(ResultCode.VOUCHER_STATUS_ILLEGAL,
                     "凭证已冲销，拒绝异步过账: voucherNo=" + payload.getVoucherNo());
         }
+        voucheringDomainService.validateRecordAmountMatchesVoucherEntries(
+                voucher.getAmount(), accountingVoucherRepository.selectEntriesByVoucherNo(payload.getVoucherNo()));
         requireEntryFacts(entry);
         if (StrUtil.isNotBlank(payload.getAccountNo()) && !payload.getAccountNo().equals(entry.getAccountNo())) {
             log.error("[ASYNC-POSTING] 消息账户与分录不一致，以分录为准: entryId={} payloadAccount={} entryAccount={}",
