@@ -149,6 +149,10 @@ public class PostingApplicationService {
                             "凭证状态已变化，拒绝重复过账: " + voucherNo);
                 }
                 voucher.setStatus(VoucherStatusEnum.POSTING);
+                // 抢占语句已经把数据库版本加一，内存版本必须跟上，否则随后 updateById 会因乐观锁失败
+                if (voucher.getVersion() != null) {
+                    voucher.setVersion(voucher.getVersion() + 1);
+                }
 
                 // b. 分录分流
                 List<AccountingVoucherEntryPO> realTimeEntries = new ArrayList<>();

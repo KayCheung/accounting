@@ -341,6 +341,7 @@ class PostingApplicationServiceTest {
         voucher.setVoucherNo(voucherNo);
         voucher.setStatus(VoucherStatusEnum.FAILED);
         voucher.setTxnNo("TXN_RETRY");
+        voucher.setVersion(4);
 
         AccountingVoucherEntryPO posted = new AccountingVoucherEntryPO();
         posted.setEntryId("ENT_POSTED");
@@ -382,5 +383,7 @@ class PostingApplicationServiceTest {
         verify(asyncPostingDomainService, never()).writeAsyncPostingMessage(any(), any());
         verify(asyncPostingDomainService, never()).sendAsyncPostingMessages(anyList());
         assertThat(voucher.getStatus()).isEqualTo(VoucherStatusEnum.POSTED);
+        assertThat(voucher.getVersion()).isEqualTo(5);
+        verify(accountingVoucherRepository).updateById(voucher);
     }
 }
