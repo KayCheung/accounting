@@ -146,6 +146,25 @@ public class LocalMessageService {
     }
 
     /**
+     * 补记成功后，把仍待确认或存量未知的尝试记为已确认。已失败、已取消的记录不改写。
+     */
+    public void confirmOpenAttempts(List<String> businessKeys) {
+        if (businessKeys == null || businessKeys.isEmpty()) {
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        localMessageMapper.update(
+                null,
+                new LambdaUpdateWrapper<LocalMessagePO>()
+                        .in(LocalMessagePO::getBusinessKey, businessKeys)
+                        .in(LocalMessagePO::getConsumeStatus, ConsumeStatusEnum.PENDING, ConsumeStatusEnum.UNKNOWN)
+                        .set(LocalMessagePO::getConsumeStatus, ConsumeStatusEnum.CONFIRMED)
+                        .set(LocalMessagePO::getConsumeTime, now)
+                        .set(LocalMessagePO::getUpdateTime, now)
+        );
+    }
+
+    /**
      * 账务事务回滚后，在独立事务里把仍待确认的尝试记为消费失败。
      * 仅 2001 写入下一次补偿时间。已取消或已确认的尝试不改写。
      */

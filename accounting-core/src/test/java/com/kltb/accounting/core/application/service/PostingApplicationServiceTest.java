@@ -332,4 +332,55 @@ class PostingApplicationServiceTest {
         assertThat(voucher.getStatus()).isEqualTo(VoucherStatusEnum.POSTING);
         verify(transactionRepository, never()).updateStatusByTxnNo(anyString(), eq(com.kltb.accounting.core.domain.enums.TransactionStatusEnum.SUCCESS), any(), any());
     }
+
+    @Test
+    @DisplayName("executePosting: 已有本地消息的未过账分录在当前事务补记，不再插入消息")
+    void executePosting_existingMessage_shouldReplayUnpostedEntry() {
+        String voucherNo = "PAY20261216000025";
+        AccountingVoucherPO voucher = new AccountingVoucherPO();
+        voucher.setVoucherNo(voucherNo);
+        voucher.setStatus(VoucherStatusEnum.FAILED);
+        voucher.setTxnNo("TXN_RETRY");
+
+        AccountingVoucherEntryPO posted = new AccountingVoucherEntryPO();
+        posted.setEntryId("ENT_POSTED");
+        posted.setVoucherNo(voucherNo);
+        posted.setAccountNo("ACC_OUT");
+        posted.setUnilateral(0);
+        posted.setBuffered(0);
+        posted.setStatus(com.kltb.accounting.core.domain.enums.VoucherEntryStatusEnum.POSTED);
+
+        AccountingVoucherEntryPO pending = new AccountingVoucherEntryPO();
+        pending.setEntryId("ENT_PENDING");
+        pending.setVoucherNo(voucherNo);
+        pending.setAccountNo("ACC_INNER");
+        pending.setUnilateral(0);
+        pending.setBuffered(0);
+        pending.setStatus(com.kltb.accounting.core.domain.enums.VoucherEntryStatusEnum.FAILED);
+
+        when(accountingVoucherRepository.selectByVoucherNoSimple(voucherNo)).thenReturn(voucher);
+        when(accountingVoucherRepository.selectEntriesByVoucherNo(voucherNo)).thenReturn(List.of(posted, pending));
+        when(accountRepository.selectByAccountNos(List.of("ACC_INNER", "ACC_OUT"))).thenReturn(List.of(
+                new AccountPO().setAccountNo("ACC_INNER").setStatus(AccountStatusEnum.NORMAL),
+                new AccountPO().setAccountNo("ACC_OUT").setStatus(AccountStatusEnum.NORMAL)));
+        when(transactionRepository.selectByTxnNo("TXN_RETRY")).thenReturn(new TransactionPO().setTxnNo("TXN_RETRY"));
+        when(asyncPostingDomainService.hasPostingMessage("ENT_PENDING")).thenReturn(true);
+        com.kltb.accounting.core.infrastructure.persistence.entity.AccountDetailPO detail =
+                new com.kltb.accounting.core.infrastructure.persistence.entity.AccountDetailPO();
+        detail.setEntryId("ENT_POSTED");
+        when(accountDetailRepository.selectByVoucherNo(voucherNo)).thenReturn(List.of(detail));
+
+        PostingExecuteRequest req = new PostingExecuteRequest();
+        req.setVoucherNo(voucherNo);
+
+        postingApplicationService.executePosting(req);
+
+        ArgumentCaptor<List<AccountingVoucherEntryPO>> entriesCaptor = ArgumentCaptor.forClass(List.class);
+        verify(postingDomainService).executeRealTimePosting(eq(voucher), entriesCaptor.capture());
+        assertThat(entriesCaptor.getValue()).containsExactly(pending);
+        verify(asyncPostingDomainService).confirmOpenAttempts(List.of("ENT_PENDING"));
+        verify(asyncPostingDomainService, never()).writeAsyncPostingMessage(any(), any());
+        verify(asyncPostingDomainService, never()).sendAsyncPostingMessages(anyList());
+        assertThat(voucher.getStatus()).isEqualTo(VoucherStatusEnum.POSTED);
+    }
 }

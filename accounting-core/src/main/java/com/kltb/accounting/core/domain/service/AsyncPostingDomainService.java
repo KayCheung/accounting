@@ -115,6 +115,24 @@ public class AsyncPostingDomainService {
     }
 
     /**
+     * 该分录是否已经写过本地消息。有记录时不能再插入，否则会撞上 business_key 唯一键。
+     */
+    public boolean hasPostingMessage(String businessKey) {
+        if (StrUtil.isBlank(businessKey)) {
+            return false;
+        }
+        List<LocalMessagePO> existing = localMessageService.selectByBusinessKeys(List.of(businessKey));
+        return existing != null && !existing.isEmpty();
+    }
+
+    /**
+     * 补记成功后确认仍开放的尝试。
+     */
+    public void confirmOpenAttempts(List<String> businessKeys) {
+        localMessageService.confirmOpenAttempts(businessKeys);
+    }
+
+    /**
      * 整张凭证一条异步消息。仅在凭证级开关打开时由过账入口调用。
      */
     public LocalMessagePO writeVoucherPostingMessage(AccountingVoucherPO voucher) {

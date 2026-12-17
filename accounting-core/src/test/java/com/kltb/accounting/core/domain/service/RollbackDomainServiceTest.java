@@ -268,4 +268,36 @@ class RollbackDomainServiceTest {
         assertThat(rollbackDomainService.isRetryable(new IllegalArgumentException("非法参数"))).isFalse();
         assertThat(rollbackDomainService.isRetryable(new RuntimeException("普通业务异常"))).isFalse();
     }
+
+    @Test
+    @DisplayName("assertSafeToRepost: 已过账且明细一致时允许重试，只拒绝明细不一致")
+    void assertSafeToRepost_allowsPostedEntryWithDetail() {
+        AccountingVoucherPO voucher = new AccountingVoucherPO();
+        voucher.setVoucherNo("PAY20261216000025");
+        voucher.setStatus(VoucherStatusEnum.FAILED);
+        when(accountingVoucherRepository.selectByVoucherNoSimple("PAY20261216000025")).thenReturn(voucher);
+        when(accountingVoucherRepository.selectReversalByOrig("PAY20261216000025")).thenReturn(Collections.emptyList());
+
+        AccountingVoucherEntryPO posted = new AccountingVoucherEntryPO();
+        posted.setEntryId("ENT_POSTED");
+        posted.setStatus(VoucherEntryStatusEnum.POSTED);
+        AccountingVoucherEntryPO failed = new AccountingVoucherEntryPO();
+        failed.setEntryId("ENT_FAILED");
+        failed.setStatus(VoucherEntryStatusEnum.FAILED);
+        when(accountingVoucherRepository.selectEntriesByVoucherNo("PAY20261216000025"))
+                .thenReturn(List.of(posted, failed));
+        AccountDetailPO detail = new AccountDetailPO();
+        detail.setEntryId("ENT_POSTED");
+        when(accountDetailRepository.selectByVoucherNo("PAY20261216000025")).thenReturn(List.of(detail));
+
+        rollbackDomainService.assertSafeToRepost("PAY20261216000025");
+
+        failed.setStatus(VoucherEntryStatusEnum.FAILED);
+        AccountDetailPO extra = new AccountDetailPO();
+        extra.setEntryId("ENT_FAILED");
+        when(accountDetailRepository.selectByVoucherNo("PAY20261216000025")).thenReturn(List.of(detail, extra));
+        assertThatThrownBy(() -> rollbackDomainService.assertSafeToRepost("PAY20261216000025"))
+                .isInstanceOf(ServiceException.class)
+                .hasMessageContaining("已有账户明细");
+    }
 }

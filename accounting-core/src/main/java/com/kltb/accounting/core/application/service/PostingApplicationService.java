@@ -174,20 +174,37 @@ public class PostingApplicationService {
                     postingDomainService.executeRealTimePosting(voucher, realTimeEntries);
                 }
 
-                // d. 异步过账：默认逐分录消息。凭证级开关打开时整张凭证只写一条。
+                // d. 已有本地消息的分录在本事务补记，不再插入第二条消息。
+                // 没有消息的分录仍写本地消息。凭证级开关只作用于新消息。
+                List<AccountingVoucherEntryPO> replayEntries = new ArrayList<>();
+                List<AccountingVoucherEntryPO> newAsyncEntries = new ArrayList<>();
+                for (AccountingVoucherEntryPO entry : asyncEntries) {
+                    if (asyncPostingDomainService.hasPostingMessage(entry.getEntryId())) {
+                        replayEntries.add(entry);
+                    } else {
+                        newAsyncEntries.add(entry);
+                    }
+                }
+                replayEntries.sort(Comparator.comparing(AccountingVoucherEntryPO::getAccountNo,
+                        Comparator.nullsLast(String::compareTo)));
+                if (!replayEntries.isEmpty()) {
+                    postingDomainService.executeRealTimePosting(voucher, replayEntries);
+                    asyncPostingDomainService.confirmOpenAttempts(replayEntries.stream()
+                            .map(AccountingVoucherEntryPO::getEntryId)
+                            .collect(Collectors.toList()));
+                }
                 if (messagingFeatureProperties != null
                         && messagingFeatureProperties.isVoucherMessageEnabled()
-                        && !asyncEntries.isEmpty()) {
+                        && !newAsyncEntries.isEmpty()) {
                     pendingMessages.add(asyncPostingDomainService.writeVoucherPostingMessage(voucher));
                 } else {
-                    for (AccountingVoucherEntryPO entry : asyncEntries) {
-                        LocalMessagePO message = asyncPostingDomainService.writeAsyncPostingMessage(entry, voucher);
-                        pendingMessages.add(message);
+                    for (AccountingVoucherEntryPO entry : newAsyncEntries) {
+                        pendingMessages.add(asyncPostingDomainService.writeAsyncPostingMessage(entry, voucher));
                     }
                 }
 
-                // e. 状态联动
-                boolean hasAsync = !asyncEntries.isEmpty();
+                // e. 状态联动。已补记的分录不再等待消息。
+                boolean hasAsync = !newAsyncEntries.isEmpty();
                 if (!hasAsync) {
                     // 无异步分录：凭证状态=已过账
                     voucher.setStatus(VoucherStatusEnum.POSTED);

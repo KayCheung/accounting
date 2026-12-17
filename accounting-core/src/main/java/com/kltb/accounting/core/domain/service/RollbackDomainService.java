@@ -594,7 +594,8 @@ public class RollbackDomainService {
     }
 
     /**
-     * 失败凭证能否再次过账。已过账分录、已有明细、反向凭证或未终态消息都拒绝。
+     * 失败凭证能否再次过账。已过账且明细一致的分录保留，重试只补未过账分录。
+     * 已过账但没有明细、未过账但已有明细、以及反向凭证仍然拒绝。
      */
     public void assertSafeToRepost(String voucherNo) {
         AccountingVoucherPO voucher = accountingVoucherRepository.selectByVoucherNoSimple(voucherNo);
@@ -619,22 +620,18 @@ public class RollbackDomainService {
         if (details == null) {
             details = List.of();
         }
-        List<String> entryIds = new ArrayList<>();
         if (entries != null) {
             for (AccountingVoucherEntryPO entry : entries) {
                 boolean hasDetail = details.stream().anyMatch(detail -> entry.getEntryId().equals(detail.getEntryId()));
-                if (entry.getStatus() == VoucherEntryStatusEnum.POSTED || hasDetail) {
-                    throw new ServiceException(ResultCode.VOUCHER_STATUS_ILLEGAL,
-                            "凭证已有过账分录或账户明细，禁止重试过账: " + voucherNo);
+                if (entry.getStatus() == VoucherEntryStatusEnum.POSTED && !hasDetail) {
+                    throw new ServiceException(ResultCode.DATA_NOT_FOUND,
+                            "分录已过账但缺少账户明细，禁止重试过账: " + voucherNo);
                 }
-                if (StrUtil.isNotBlank(entry.getEntryId())) {
-                    entryIds.add(entry.getEntryId());
+                if (entry.getStatus() != VoucherEntryStatusEnum.POSTED && hasDetail) {
+                    throw new ServiceException(ResultCode.VOUCHER_STATUS_ILLEGAL,
+                            "分录未过账但已有账户明细，禁止重试过账: " + voucherNo);
                 }
             }
-        }
-        if (hasActiveAttempt(entryIds)) {
-            throw new ServiceException(ResultCode.VOUCHER_STATUS_ILLEGAL,
-                    "存在未终态异步过账消息，禁止重试过账: " + voucherNo);
         }
     }
 
