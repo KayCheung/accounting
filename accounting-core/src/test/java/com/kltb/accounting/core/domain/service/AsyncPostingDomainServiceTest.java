@@ -104,6 +104,9 @@ class AsyncPostingDomainServiceTest {
         entry.setEntryId("E001");
         entry.setStatus(VoucherEntryStatusEnum.POSTED);
 
+        AccountDetailPO existingDetail = new AccountDetailPO();
+        existingDetail.setEntryId("E001");
+        when(accountDetailMapper.selectByVoucherNo("VOU001")).thenReturn(List.of(existingDetail));
         when(accountingVoucherRepository.selectEntriesByVoucherNo("VOU001")).thenReturn(List.of(entry));
 
         asyncPostingDomainService.consumeAsyncPostingMessage(payload);
@@ -164,6 +167,7 @@ class AsyncPostingDomainServiceTest {
         AccountingVoucherEntryPO entry = new AccountingVoucherEntryPO();
         entry.setEntryId("E001");
         entry.setStatus(VoucherEntryStatusEnum.PENDING);
+        copyPayloadToEntry(entry, payload);
 
         AccountingVoucherPO voucher = buildVoucher("VOU001", "TXN001");
 
@@ -187,6 +191,7 @@ class AsyncPostingDomainServiceTest {
         AccountingVoucherEntryPO entry = new AccountingVoucherEntryPO();
         entry.setEntryId("E001");
         entry.setStatus(VoucherEntryStatusEnum.PENDING);
+        copyPayloadToEntry(entry, payload);
 
         AccountingVoucherPO voucher = buildVoucher("VOU001", "TXN001");
         AccountPO account = buildAccount("A001", AccountStatusEnum.FROZEN, new BigDecimal("1000"));
@@ -211,6 +216,7 @@ class AsyncPostingDomainServiceTest {
         AccountingVoucherEntryPO entry = new AccountingVoucherEntryPO();
         entry.setEntryId("E001");
         entry.setStatus(VoucherEntryStatusEnum.PENDING);
+        copyPayloadToEntry(entry, payload);
 
         AccountingVoucherPO voucher = buildVoucher("VOU001", "TXN001");
         AccountPO account = buildAccount("A001", AccountStatusEnum.NORMAL, new BigDecimal("1000")); // 仅有 1000
@@ -241,6 +247,7 @@ class AsyncPostingDomainServiceTest {
         entry.setEntryId("E001");
         entry.setBuffered(0);
         entry.setStatus(VoucherEntryStatusEnum.PENDING);
+        copyPayloadToEntry(entry, payload);
 
         AccountingVoucherPO voucher = buildVoucher("VOU001", "TXN001");
         AccountPO account = buildAccount("A001", AccountStatusEnum.NORMAL, new BigDecimal("1000"));
@@ -282,10 +289,10 @@ class AsyncPostingDomainServiceTest {
 
         // 验证分录状态更新为 POSTED
         assertThat(entry.getStatus()).isEqualTo(VoucherEntryStatusEnum.POSTED);
-        verify(accountingVoucherRepository).updateEntryById(entry);
+        verify(accountingVoucherRepository).markEntryPosted(entry);
 
-        // 验证本地消息标记已发送
-        verify(localMessageService).markSent("E001");
+        // 消费成功不再按分录号改投递状态，确认由消费端按本地 messageId 完成
+        verify(localMessageService, never()).markSent(any());
     }
 
     @Test
@@ -403,6 +410,17 @@ class AsyncPostingDomainServiceTest {
             "CNY",
             "测试异步过账"
         );
+    }
+
+    private void copyPayloadToEntry(AccountingVoucherEntryPO entry, PostingMessagePayload payload) {
+        entry.setAccountNo(payload.getAccountNo());
+        entry.setSubjectCode(payload.getSubjectCode());
+        entry.setAmount(payload.getAmount());
+        entry.setCurrency(payload.getCurrency());
+        entry.setSummary(payload.getSummary());
+        entry.setAccountingDate(payload.getAccountingDate());
+        entry.setDebitCredit(DebitCreditEnum.fromCode(payload.getDebitCredit()));
+        entry.setChangeDirection(ChangeDirectionEnum.fromCode(payload.getChangeDirection()));
     }
 
     private AccountingVoucherPO buildVoucher(String voucherNo, String txnNo) {

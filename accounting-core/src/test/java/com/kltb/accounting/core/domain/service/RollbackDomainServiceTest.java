@@ -2,6 +2,7 @@ package com.kltb.accounting.core.domain.service;
 
 import com.kltb.accounting.api.constant.ResultCode;
 import com.kltb.accounting.core.domain.enums.*;
+import com.kltb.accounting.core.infrastructure.account.BusinessNoGenerator;
 import com.kltb.accounting.core.infrastructure.messaging.LocalMessageService;
 import com.kltb.accounting.core.infrastructure.persistence.entity.*;
 import com.kltb.accounting.core.infrastructure.persistence.repository.*;
@@ -63,6 +64,8 @@ class RollbackDomainServiceTest {
     private DistributedLockTemplate distributedLockTemplate;
     @Mock
     private SubjectRepository subjectRepository;
+    @Mock
+    private BusinessNoGenerator businessNoGenerator;
 
     @InjectMocks
     private RollbackDomainService rollbackDomainService;
@@ -138,7 +141,7 @@ class RollbackDomainServiceTest {
         assertThat(voucher.getStatus()).isEqualTo(VoucherStatusEnum.FAILED);
 
         // 验证作废本地消息与缓冲
-        verify(localMessageService).markFailedByBusinessKeys(eq(List.of("ENTRY_001")), anyString());
+        verify(localMessageService).cancelActiveAttempts(eq(List.of("ENTRY_001")), anyString());
         verify(bufferPostingDetailRepository).markFailedByTraceNo(eq(traceNo), anyString());
 
         // 验证释放预冻结资金
@@ -219,6 +222,10 @@ class RollbackDomainServiceTest {
         account.setBalance(new BigDecimal("150.00"));
         when(accountRepository.selectForUpdate("ACC_001")).thenReturn(account);
 
+        when(businessNoGenerator.generateVoucherNo(eq("REV"), any())).thenReturn("REV20261217000001");
+        when(businessNoGenerator.generateTraceNo(eq("RVT"), any())).thenReturn("RVT20261217000001");
+        when(businessNoGenerator.generateEntryId("RVE")).thenReturn("RVE202612171200000010001");
+
         rollbackDomainService.executeFullJournalRollback(traceNo, "异步分录超限失败回滚");
 
         // 验证主账户余额反向扣减 (150 - 50 = 100)
@@ -226,8 +233,11 @@ class RollbackDomainServiceTest {
         verify(accountRepository).updateById(account);
 
         // 验证插入了反向凭证与明细
-        verify(accountingVoucherRepository).insert(argThat(v -> v.getVoucherNo().startsWith("REVVOU_002")));
-        verify(accountDetailRepository).insert(argThat(d -> d.getVoucherNo().startsWith("REVVOU_002")));
+        verify(accountingVoucherRepository).insert(argThat(v ->
+                "REV20261217000001".equals(v.getVoucherNo())
+                        && "RVT20261217000001".equals(v.getTraceNo())
+                        && Integer.valueOf(1).equals(v.getTraceSeq())));
+        verify(accountDetailRepository).insert(argThat(d -> "REV20261217000001".equals(d.getVoucherNo())));
 
         // 验证流水状态置为 FAILED
         verify(businessRecordRepository).updateStatusByTraceNo(traceNo, BusinessRecordStatusEnum.FAILED);

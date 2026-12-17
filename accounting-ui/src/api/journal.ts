@@ -119,10 +119,16 @@ export interface FreezeInfo {
 export interface AsyncMessageInfo {
   messageId: string
   businessKey: string
+  bizType?: string
+  attemptNo?: number
   topic: string
   tag: string
   status: number
   statusDesc: string
+  consumeStatus?: number
+  consumeStatusDesc?: string
+  consumeErrorCode?: string
+  consumeErrorMessage?: string
   retryCount: number
   nextRetryTime?: string
   createTime: string

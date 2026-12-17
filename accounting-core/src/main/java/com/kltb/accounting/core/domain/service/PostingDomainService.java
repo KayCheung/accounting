@@ -9,6 +9,7 @@ import com.kltb.accounting.core.infrastructure.account.AccountValidator;
 import com.kltb.accounting.core.infrastructure.persistence.entity.*;
 import com.kltb.accounting.core.infrastructure.persistence.repository.*;
 import com.kltb.accounting.core.shared.exception.AccountException;
+import com.kltb.accounting.core.shared.exception.ServiceException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -118,11 +119,29 @@ public class PostingDomainService {
             AccountValidator.validatePostable(account, entry.getChangeDirection());
         }
 
-        // 逐分录处理
+        // 逐分录处理。已过账分录只核对明细，不再改余额。
+        List<AccountDetailPO> existingDetails = accountDetailRepository.selectByVoucherNo(voucher.getVoucherNo());
+        if (existingDetails == null) {
+            existingDetails = List.of();
+        }
         List<AccountDetailPO> accountDetails = new ArrayList<>();
         List<SubAccountDetailPO> subAccountDetails = new ArrayList<>();
 
         for (AccountingVoucherEntryPO entry : entries) {
+            boolean hasDetail = existingDetails.stream()
+                    .anyMatch(detail -> entry.getEntryId().equals(detail.getEntryId()));
+            if (entry.getStatus() == VoucherEntryStatusEnum.POSTED) {
+                if (!hasDetail) {
+                    throw new ServiceException(ResultCode.DATA_NOT_FOUND,
+                            "分录已过账但缺少账户明细，禁止补记: entryId=" + entry.getEntryId());
+                }
+                log.info("[POSTING] 分录已过账且明细存在，跳过: entryId={}", entry.getEntryId());
+                continue;
+            }
+            if (hasDetail) {
+                throw new ServiceException(ResultCode.VOUCHER_STATUS_ILLEGAL,
+                        "分录未过账但已有账户明细，禁止重复记账: entryId=" + entry.getEntryId());
+            }
             AccountPO account = accountMap.get(entry.getAccountNo());
             List<SubAccountPO> subs = subAccountMap.get(entry.getAccountNo());
 
@@ -294,7 +313,7 @@ public class PostingDomainService {
             // 更新分录状态为已过账并持久化到数据库
             entry.setStatus(VoucherEntryStatusEnum.POSTED);
             entry.setBalanceUpdateTime(LocalDateTime.now());
-            accountingVoucherRepository.updateEntryById(entry);
+            accountingVoucherRepository.markEntryPosted(entry);
         }
 
         // 批量写入明细

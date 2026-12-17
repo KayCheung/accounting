@@ -44,6 +44,7 @@ public class PostingMonitorDomainService {
     private final TransactionRepository transactionRepository;
     private final TransactionMapper transactionMapper;
     private final PostingApplicationService postingApplicationService;
+    private final RollbackDomainService rollbackDomainService;
     private final TransactionTemplate transactionTemplate;
 
     private static final int MAX_RETRY_COUNT = 5;
@@ -263,28 +264,7 @@ public class PostingMonitorDomainService {
 
         for (AccountingVoucherPO voucher : vouchers) {
             if (voucher.getUpdateTime() != null && voucher.getUpdateTime().isBefore(threshold)) {
-                // 独立事务更新凭证 + 联动更新关联事务状态
-                transactionTemplate.execute(status -> {
-                    voucher.setStatus(VoucherStatusEnum.FAILED);
-                    voucher.setFailReason("过账超时，自动标记失败");
-                    accountingVoucherRepository.updateById(voucher);
-
-                    // 联动更新事务状态
-                    if (voucher.getTxnNo() != null) {
-                        TransactionPO txn = transactionRepository.selectByTxnNo(voucher.getTxnNo());
-                        if (txn != null && txn.getStatus() != com.kltb.accounting.core.domain.enums.TransactionStatusEnum.FAILED) {
-                            transactionRepository.updateStatusByTxnNo(
-                                txn.getTxnNo(),
-                                com.kltb.accounting.core.domain.enums.TransactionStatusEnum.FAILED,
-                                "关联凭证过账超时：" + voucher.getVoucherNo(),
-                                java.time.LocalDateTime.now()
-                            );
-                        }
-                    }
-                    return true;
-                });
-
-                log.warn("[ZOMBIE-DETECT] 检测到僵尸凭证: voucherNo={}, updateTime={}",
+                log.error("[ZOMBIE-DETECT] 检测到长时间过账中的凭证，不自动改失败、不冲账: voucherNo={}, updateTime={}",
                     voucher.getVoucherNo(), voucher.getUpdateTime());
 
                 zombies.add(toAbnormalVoucherData(voucher));
@@ -306,9 +286,9 @@ public class PostingMonitorDomainService {
         }
 
         VoucherStatusEnum currentStatus = voucher.getStatus();
-        if (currentStatus != VoucherStatusEnum.FAILED && currentStatus != VoucherStatusEnum.POSTING) {
+        if (currentStatus != VoucherStatusEnum.FAILED && currentStatus != VoucherStatusEnum.PENDING) {
             throw new ServiceException(ResultCode.VOUCHER_STATUS_ILLEGAL,
-                "凭证状态非法，仅允许失败/过账中的凭证重试: " + voucherNo
+                "凭证状态非法，仅允许未过账或过账失败的凭证重试: " + voucherNo
                     + ", 当前状态=" + (currentStatus != null ? currentStatus.getDesc() : "null"));
         }
 
@@ -318,6 +298,7 @@ public class PostingMonitorDomainService {
                 "凭证重试次数已达上限: " + voucherNo + ", 当前重试次数=" + retryCount);
         }
 
+        rollbackDomainService.assertSafeToRepost(voucherNo);
         log.info("[RETRY] 手动重试凭证: voucherNo={}, operator={}, reason={}",
             voucherNo, operatorName, retryReason);
 

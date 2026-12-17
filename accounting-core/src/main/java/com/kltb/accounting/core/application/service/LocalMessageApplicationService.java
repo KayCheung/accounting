@@ -7,6 +7,7 @@ import com.kltb.accounting.api.request.LocalMessageResetRequest;
 import com.kltb.accounting.api.response.LocalMessageBatchOpResponse;
 import com.kltb.accounting.api.response.LocalMessageResponse;
 import com.kltb.accounting.api.response.PageResponse;
+import com.kltb.accounting.core.domain.enums.ConsumeStatusEnum;
 import com.kltb.accounting.core.domain.enums.MessageStatusEnum;
 import com.kltb.accounting.core.infrastructure.messaging.LocalMessageService;
 import com.kltb.accounting.core.infrastructure.messaging.RocketMqProducerTemplate;
@@ -135,22 +136,15 @@ public class LocalMessageApplicationService {
                     .build();
         }
 
-        int affected;
-        if (request.getMessageIds() != null && !request.getMessageIds().isEmpty()) {
-            affected = localMessageService.resetToPending(request.getMessageIds());
-            log.info("[LOCAL-MSG-OPS] 按 messageIds 批量重置为待发送: count={}, ids={}",
-                    affected, request.getMessageIds());
-        } else {
-            affected = localMessageService.resetFailedByTimeRange(request.getStartTime(), request.getEndTime());
-            log.info("[LOCAL-MSG-OPS] 按时间范围批量重置为待发送: count={}, range=[{} ~ {}]",
-                    affected, request.getStartTime(), request.getEndTime());
-        }
-
+        List<String> rejectedIds = request.getMessageIds() != null
+                ? request.getMessageIds() : Collections.emptyList();
+        log.warn("[LOCAL-MSG-OPS] 拒绝直接重置本地消息: ids={}, range=[{} ~ {}]",
+                rejectedIds, request.getStartTime(), request.getEndTime());
         return LocalMessageBatchOpResponse.builder()
-                .totalCount(affected)
-                .successCount(affected)
-                .failedCount(0)
-                .failedMessageIds(Collections.emptyList())
+                .totalCount(rejectedIds.size())
+                .successCount(0)
+                .failedCount(rejectedIds.size())
+                .failedMessageIds(rejectedIds)
                 .build();
     }
 
@@ -165,10 +159,17 @@ public class LocalMessageApplicationService {
             return false;
         }
 
-        // 若当前已经为已发送状态，无需重复投递
         if (MessageStatusEnum.SENT.equals(po.getStatus())) {
-            log.info("[LOCAL-MSG-OPS] 消息已处于 SENT 状态，直接视为成功: messageId={}", messageId);
-            return true;
+            log.warn("[LOCAL-MSG-OPS] 已发送消息不能当作投递成功，也不重放原行: messageId={}", messageId);
+            return false;
+        }
+        if (po.getStatus() != MessageStatusEnum.PENDING
+                || (po.getConsumeStatus() != null
+                && po.getConsumeStatus() != ConsumeStatusEnum.PENDING
+                && po.getConsumeStatus() != ConsumeStatusEnum.UNKNOWN)) {
+            log.warn("[LOCAL-MSG-OPS] 仅允许重发待发送且消费未终态的消息: messageId={} status={} consumeStatus={}",
+                    messageId, po.getStatus(), po.getConsumeStatus());
+            return false;
         }
 
         try {
@@ -208,9 +209,18 @@ public class LocalMessageApplicationService {
                 .topic(po.getTopic())
                 .tag(po.getTag())
                 .businessKey(po.getBusinessKey())
+                .bizType(po.getBizType())
+                .attemptNo(po.getAttemptNo())
+                .parentMessageId(po.getParentMessageId())
                 .payload(po.getPayload())
                 .status(statusCode)
                 .statusDesc(statusDesc)
+                .consumeStatus(po.getConsumeStatus() != null ? po.getConsumeStatus().getCode() : null)
+                .consumeStatusDesc(po.getConsumeStatus() != null ? po.getConsumeStatus().getDesc() : null)
+                .consumeErrorCode(po.getConsumeErrorCode())
+                .consumeErrorMessage(po.getConsumeErrorMessage())
+                .consumeTime(po.getConsumeTime())
+                .nextCompensateTime(po.getNextCompensateTime())
                 .retryCount(po.getRetryCount())
                 .maxRetry(po.getMaxRetry())
                 .nextRetryTime(po.getNextRetryTime())

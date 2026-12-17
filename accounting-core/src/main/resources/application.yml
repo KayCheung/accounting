@@ -129,6 +129,11 @@ accounting:
       queue-capacity: ${BIZ_THREAD_POOL_QUEUE:256}
       keep-alive-seconds: ${BIZ_THREAD_POOL_KEEPALIVE:60}
   messaging:
+    # 追加尝试与凭证级消息保持关闭。V34 执行且旧消费者下线前不得打开。
+    attempt-append-enabled: ${ACCOUNTING_ATTEMPT_APPEND_ENABLED:false}
+    voucher-message-enabled: ${ACCOUNTING_VOUCHER_MESSAGE_ENABLED:false}
+    compensation-enabled: ${ACCOUNTING_COMPENSATION_ENABLED:false}
+    repair-execute-enabled: ${ACCOUNTING_REPAIR_EXECUTE_ENABLED:false}
     rocketmq:
       # 是否启用 RocketMQ Producer。默认 false，避免本地无配置时启动失败
       enabled: ${ROCKETMQ_ENABLED:false}

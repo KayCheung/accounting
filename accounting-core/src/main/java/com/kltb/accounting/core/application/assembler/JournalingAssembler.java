@@ -315,8 +315,14 @@ public class JournalingAssembler {
                 mInfo.setBusinessKey(m.getBusinessKey());
                 mInfo.setTopic(m.getTopic());
                 mInfo.setTag(m.getTag());
+                mInfo.setBizType(m.getBizType());
+                mInfo.setAttemptNo(m.getAttemptNo());
                 mInfo.setStatus(m.getStatus() != null ? m.getStatus().getCode() : null);
-                mInfo.setStatusDesc(m.getStatus() != null ? m.getStatus().name() : null);
+                mInfo.setStatusDesc(m.getStatus() != null ? m.getStatus().getDesc() : null);
+                mInfo.setConsumeStatus(m.getConsumeStatus() != null ? m.getConsumeStatus().getCode() : null);
+                mInfo.setConsumeStatusDesc(m.getConsumeStatus() != null ? m.getConsumeStatus().getDesc() : null);
+                mInfo.setConsumeErrorCode(m.getConsumeErrorCode());
+                mInfo.setConsumeErrorMessage(m.getConsumeErrorMessage());
                 mInfo.setRetryCount(m.getRetryCount());
                 mInfo.setNextRetryTime(m.getNextRetryTime());
                 mInfo.setCreateTime(m.getCreateTime());

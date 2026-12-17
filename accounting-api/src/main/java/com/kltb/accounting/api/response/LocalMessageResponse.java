@@ -42,14 +42,43 @@ public class LocalMessageResponse implements Serializable {
     @Schema(description = "业务唯一键", example = "ENTRY-20261109-001")
     private String businessKey;
 
+    @Schema(description = "业务类型", example = "POSTING_ENTRY")
+    private String bizType;
+
+    @Schema(description = "尝试序号，从 1 开始", example = "1")
+    private Integer attemptNo;
+
+    @Schema(description = "父消息 ID")
+    private String parentMessageId;
+
     @Schema(description = "消息体载荷（JSON 字符串）")
     private String payload;
 
-    @Schema(description = "消息状态码：1-待发送, 2-已发送, 3-发送失败, 4-已确认", example = "3")
+    @Schema(description = "投递状态码：1-待发送, 2-已发送, 3-发送失败, 4-已确认", example = "3")
     private Integer status;
 
-    @Schema(description = "消息状态描述", example = "发送失败")
+    @Schema(description = "投递状态描述", example = "发送失败")
     private String statusDesc;
+
+    @Schema(description = "消费状态码：0-待确认, 1-已确认成功, 2-消费失败, 3-已取消, 9-存量未知", example = "0")
+    private Integer consumeStatus;
+
+    @Schema(description = "消费状态描述", example = "待确认")
+    private String consumeStatusDesc;
+
+    @Schema(description = "消费错误码", example = "2001")
+    private String consumeErrorCode;
+
+    @Schema(description = "消费错误说明")
+    private String consumeErrorMessage;
+
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
+    @Schema(description = "消费确认或失败时间")
+    private LocalDateTime consumeTime;
+
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
+    @Schema(description = "下次补偿时间")
+    private LocalDateTime nextCompensateTime;
 
     @Schema(description = "已重试次数", example = "3")
     private Integer retryCount;

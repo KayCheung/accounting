@@ -119,7 +119,7 @@ public interface AccountingVoucherMapper extends BaseMapper<AccountingVoucherPO>
      */
     default List<AccountingVoucherPO> selectByStatusAndDateRange(
             Integer status, LocalDate startDate, LocalDate endDate,
-            String businessCode, int limit) {
+            String businessCode, Integer postingType, int limit) {
         LambdaQueryWrapper<AccountingVoucherPO> wrapper = new LambdaQueryWrapper<AccountingVoucherPO>()
                 .eq(AccountingVoucherPO::getIsDelete, 0);
         if (status != null) {
@@ -134,8 +134,10 @@ public interface AccountingVoucherMapper extends BaseMapper<AccountingVoucherPO>
         if (businessCode != null && !businessCode.isEmpty()) {
             wrapper.eq(AccountingVoucherPO::getBusinessCode, businessCode);
         }
-        wrapper.apply("posting_type IN ('REALTIME', 'ASYNC')")
-                .orderByAsc(AccountingVoucherPO::getCreateTime)
+        if (postingType != null) {
+            wrapper.eq(AccountingVoucherPO::getPostingType, postingType);
+        }
+        wrapper.orderByAsc(AccountingVoucherPO::getCreateTime)
                 .last("LIMIT " + Math.max(1, limit));
         return this.selectList(wrapper);
     }

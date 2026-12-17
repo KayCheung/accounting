@@ -87,7 +87,8 @@ class LocalMessageApplicationServiceTest {
                 .setTopic("TOPIC-1")
                 .setTag("TAG-1")
                 .setPayload("{\"k\":1}")
-                .setStatus(MessageStatusEnum.FAILED)
+                .setStatus(MessageStatusEnum.PENDING)
+                .setConsumeStatus(com.kltb.accounting.core.domain.enums.ConsumeStatusEnum.PENDING)
                 .setRetryCount(3);
 
         LocalMessagePO po2 = new LocalMessagePO()
@@ -96,7 +97,8 @@ class LocalMessageApplicationServiceTest {
                 .setTopic("TOPIC-2")
                 .setTag("TAG-2")
                 .setPayload("{\"k\":2}")
-                .setStatus(MessageStatusEnum.FAILED)
+                .setStatus(MessageStatusEnum.SENT)
+                .setConsumeStatus(com.kltb.accounting.core.domain.enums.ConsumeStatusEnum.PENDING)
                 .setRetryCount(3);
 
         when(localMessageService.selectByMessageId("MSG-001")).thenReturn(po1);
@@ -104,8 +106,6 @@ class LocalMessageApplicationServiceTest {
 
         when(rocketMqProducerTemplate.send(eq("TOPIC-1"), eq("TAG-1"), eq("MSG-001"), any()))
                 .thenReturn(mock(SendResult.class));
-        when(rocketMqProducerTemplate.send(eq("TOPIC-2"), eq("TAG-2"), eq("MSG-002"), any()))
-                .thenReturn(null);
 
         LocalMessageBatchOpResponse response = localMessageApplicationService.replay(request);
 
@@ -115,22 +115,22 @@ class LocalMessageApplicationServiceTest {
         assertThat(response.getFailedMessageIds()).containsExactly("MSG-002");
 
         verify(localMessageService).markSent("MSG-001");
-        verify(localMessageService).recordDeadLetterFailure(eq("MSG-002"), eq(4), any());
+        verify(localMessageService, never()).recordDeadLetterFailure(anyString(), anyInt(), anyString());
+        verify(rocketMqProducerTemplate, never()).send(eq("TOPIC-2"), any(), any(), any());
     }
 
     @Test
-    @DisplayName("批量重置：按 messageIds 重置为待发送")
-    void reset_byMessageIds_shouldInvokeResetToPending() {
+    @DisplayName("批量重置：拒绝把消息直接改回待发送")
+    void reset_byMessageIds_shouldRejectDirectReset() {
         LocalMessageResetRequest request = new LocalMessageResetRequest();
         request.setMessageIds(List.of("MSG-001", "MSG-002"));
-
-        when(localMessageService.resetToPending(request.getMessageIds())).thenReturn(2);
 
         LocalMessageBatchOpResponse response = localMessageApplicationService.reset(request);
 
         assertThat(response.getTotalCount()).isEqualTo(2);
-        assertThat(response.getSuccessCount()).isEqualTo(2);
-        verify(localMessageService).resetToPending(request.getMessageIds());
+        assertThat(response.getSuccessCount()).isEqualTo(0);
+        assertThat(response.getFailedCount()).isEqualTo(2);
+        verify(localMessageService, never()).resetToPending(any());
         verify(localMessageService, never()).resetFailedByTimeRange(any(), any());
     }
 
@@ -144,13 +144,10 @@ class LocalMessageApplicationServiceTest {
         request.setStartTime(start);
         request.setEndTime(end);
 
-        when(localMessageService.resetFailedByTimeRange(start, end)).thenReturn(5);
-
         LocalMessageBatchOpResponse response = localMessageApplicationService.reset(request);
 
-        assertThat(response.getTotalCount()).isEqualTo(5);
-        assertThat(response.getSuccessCount()).isEqualTo(5);
-        verify(localMessageService).resetFailedByTimeRange(start, end);
+        assertThat(response.getSuccessCount()).isEqualTo(0);
+        verify(localMessageService, never()).resetFailedByTimeRange(any(), any());
         verify(localMessageService, never()).resetToPending(any());
     }
 }

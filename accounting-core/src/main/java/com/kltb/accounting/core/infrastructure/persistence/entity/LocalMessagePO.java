@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableLogic;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.kltb.accounting.core.domain.enums.ConsumeStatusEnum;
 import com.kltb.accounting.core.domain.enums.MessageStatusEnum;
 import lombok.Data;
 import lombok.experimental.Accessors;
@@ -38,8 +39,17 @@ public class LocalMessagePO implements Serializable {
     /** 消息标签（可选） */
     private String tag;
 
+    /** 消息业务类型：POSTING_ENTRY / POSTING_VOUCHER */
+    private String bizType;
+
     /** 业务唯一键，用于幂等与对账 */
     private String businessKey;
+
+    /** 尝试序号，从 1 开始 */
+    private Integer attemptNo;
+
+    /** 上一尝试 message_id */
+    private String parentMessageId;
 
     /** 消息体（JSON格式） */
     private String payload;
@@ -50,6 +60,18 @@ public class LocalMessagePO implements Serializable {
      */
     private MessageStatusEnum status;
 
+    /** 消费状态。新消息写 PENDING(0)，不得依赖数据库默认 9 */
+    private ConsumeStatusEnum consumeStatus;
+
+    /** 消费错误码，如 2001 */
+    private String consumeErrorCode;
+
+    /** 消费失败原因 */
+    private String consumeErrorMessage;
+
+    /** 消费确认或失败记录时间 */
+    private LocalDateTime consumeTime;
+
     /** 已重试次数 */
     private Integer retryCount;
 
@@ -58,6 +80,9 @@ public class LocalMessagePO implements Serializable {
 
     /** 下次重试时间 */
     private LocalDateTime nextRetryTime;
+
+    /** 下一次可创建补偿尝试的时间 */
+    private LocalDateTime nextCompensateTime;
 
     /** 实际发送时间 */
     private LocalDateTime sendTime;

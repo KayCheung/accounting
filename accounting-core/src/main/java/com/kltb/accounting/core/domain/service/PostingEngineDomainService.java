@@ -80,7 +80,7 @@ public class PostingEngineDomainService {
     /**
      * 查询待过账凭证列表
      * <p>
-     * 仅查询 status=1(未过账) 且 posting_type IN ('REALTIME','ASYNC') 的凭证。
+     * 仅查询 status=1(未过账) 且 posting_type=2(机制凭证) 的凭证。手工凭证不进入批量引擎。
      */
     public List<AccountingVoucherPO> selectPendingVouchers(
         LocalDate startDate,
@@ -89,7 +89,8 @@ public class PostingEngineDomainService {
         int limit) {
         // status=1 表示未过账
         return accountingVoucherRepository.selectByStatusAndDateRange(
-            1, startDate, endDate, businessCode, limit);
+            1, startDate, endDate, businessCode,
+            com.kltb.accounting.core.domain.enums.PostingTypeEnum.AUTOMATIC.getCode(), limit);
     }
 
     /**

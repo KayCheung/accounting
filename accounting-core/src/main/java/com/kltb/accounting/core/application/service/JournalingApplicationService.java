@@ -603,6 +603,12 @@ public class JournalingApplicationService {
         if (record.getStatus() != BusinessRecordStatusEnum.FAILED) {
             throw new ServiceException(ResultCode.PARAM_ERROR, "仅允许对失败流水发起重试，当前状态: " + record.getStatus());
         }
+        List<AccountingVoucherPO> existingVouchers = accountingVoucherRepository.selectByTraceNo(traceNo);
+        if (existingVouchers != null) {
+            for (AccountingVoucherPO existingVoucher : existingVouchers) {
+                rollbackDomainService.assertSafeToRepost(existingVoucher.getVoucherNo());
+            }
+        }
 
         String lockKey = RedisKeyConstants.Lock.Idempotent.trace(traceNo, ObjectUtil.defaultIfNull(record.getTraceSeq(), 1));
         return distributedLockTemplate.execute(lockKey, 3, -1, () -> {
@@ -684,7 +690,7 @@ public class JournalingApplicationService {
         }
 
         AccountingVoucherPO postedVoucher = vouchers.stream()
-                .filter(v -> v.getStatus() == VoucherStatusEnum.POSTED)
+                .filter(v -> v.getStatus() == VoucherStatusEnum.POSTED && StrUtil.isBlank(v.getOrigVoucherNo()))
                 .findFirst()
                 .orElse(null);
 
@@ -744,34 +750,16 @@ public class JournalingApplicationService {
                         voucher = accountingVoucherRepository.selectByVoucherNoSimple(voucherResp.getVoucherNo());
                     }
                 } catch (Exception ex) {
-                    log.error("[RECONCILE] 补生成凭证失败，执行流水回滚: traceNo={}", traceNo, ex);
-                    rollbackDomainService.executeFullJournalRollback(traceNo, "掉单自动对账失败-凭证生成异常: " + ex.getMessage());
+                    log.error("[RECONCILE] 补生成凭证失败，不自动冲账，转人工: traceNo={}", traceNo, ex);
                     return getJournalOverview(traceNo);
                 }
             }
 
-            // 阶段 2：凭证已生成，检查过账推进
+            // 阶段 2：凭证已生成。未过账不自动重放；过账中只同步已经成立的逻辑成功，超时不强制回滚。
             if (voucher != null) {
                 if (voucher.getStatus() == VoucherStatusEnum.PENDING || voucher.getStatus() == VoucherStatusEnum.FAILED) {
-                    log.info("[RECONCILE] 凭证待过账或失败，重新触发过账: voucherNo={}", voucher.getVoucherNo());
-                    try {
-                        PostingExecuteRequest postReq = new PostingExecuteRequest();
-                        postReq.setVoucherNo(voucher.getVoucherNo());
-                        postReq.setOperatorName(Constants.SYSTEM_OPERATOR);
-                        PostingExecuteResponse postResp = postingApplicationService.executePosting(postReq);
-
-                        boolean posted = postResp != null && VoucherStatusEnum.isPosted(postResp.getVoucherStatus());
-                        if (posted || isJournalLogicallySuccess(voucher.getVoucherNo())) {
-                            markJournalAndTransactionSuccess(traceNo, voucher.getTxnNo());
-                            if (curRecord != null) {
-                                curRecord.setStatus(BusinessRecordStatusEnum.SUCCESS);
-                            }
-                        }
-                    } catch (Exception ex) {
-                        log.error("[RECONCILE] 补执行过账失败，执行流水回滚: traceNo={}", traceNo, ex);
-                        rollbackDomainService.executeFullJournalRollback(traceNo, "掉单自动对账失败-过账执行异常: " + ex.getMessage());
-                        return getJournalOverview(traceNo);
-                    }
+                    log.error("[RECONCILE] 凭证未完成过账，不自动重过账、不冲账: voucherNo={} status={}",
+                            voucher.getVoucherNo(), voucher.getStatus());
                 } else if (voucher.getStatus() == VoucherStatusEnum.POSTING) {
                     // 检查是否所有非缓冲分录实际已全部过账，或满足缓冲记账消峰完成条件
                     boolean logicallySuccess = isJournalLogicallySuccess(voucher.getVoucherNo());
@@ -784,11 +772,8 @@ public class JournalingApplicationService {
                         // 推进凭证终态（无缓冲分录时更新凭证为 POSTED）
                         asyncPostingDomainService.syncVoucherStatusIfAllPosted(voucher.getVoucherNo());
                     } else {
-                        // 异步过账未完成，检查是否超过超时阈值（如30分钟）
-                        if (curRecord.getCreateTime() != null && curRecord.getCreateTime().isBefore(LocalDateTime.now().minusMinutes(30))) {
-                            log.warn("[RECONCILE] 异步过账超过30分钟未完成，触发超时强制回滚: traceNo={}", traceNo);
-                            rollbackDomainService.executeFullJournalRollback(traceNo, "掉单超时超过30分钟未完成");
-                        }
+                        log.error("[RECONCILE] 异步过账未完成，不执行超时强退: traceNo={} voucherNo={}",
+                                traceNo, voucher.getVoucherNo());
                     }
                 } else if (voucher.getStatus() == VoucherStatusEnum.POSTED) {
                     // 凭证已是 POSTED，流水补更 SUCCESS

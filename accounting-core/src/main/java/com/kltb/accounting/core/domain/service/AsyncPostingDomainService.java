@@ -7,6 +7,7 @@ import com.kltb.accounting.core.domain.enums.*;
 import com.kltb.accounting.core.infrastructure.account.AccountBalanceCalculator;
 import com.kltb.accounting.core.infrastructure.account.AccountBalanceResult;
 import com.kltb.accounting.core.infrastructure.account.AccountValidator;
+import com.kltb.accounting.core.infrastructure.config.MessagingFeatureProperties;
 import org.apache.rocketmq.client.producer.SendResult;
 import com.kltb.accounting.core.infrastructure.messaging.LocalMessageService;
 import com.kltb.accounting.core.infrastructure.messaging.RocketMqProducerTemplate;
@@ -59,6 +60,8 @@ public class AsyncPostingDomainService {
     private final SubjectRepository subjectRepository;
     private final DistributedLockTemplate distributedLockTemplate;
     private final TransactionTemplate transactionTemplate;
+    private final PostingDomainService postingDomainService;
+    private final MessagingFeatureProperties messagingFeatureProperties;
 
     private static final String POSTING_TOPIC = "posting_topic";
     private static final String POSTING_TAG = "POSTING_ENTRY";
@@ -88,15 +91,109 @@ public class AsyncPostingDomainService {
         message.setMessageId(UUID.randomUUID().toString().replace("-", ""));
         message.setTopic(POSTING_TOPIC);
         message.setTag(POSTING_TAG);
+        message.setBizType("POSTING_ENTRY");
         message.setBusinessKey(entry.getEntryId());
+        message.setAttemptNo(1);
         message.setPayload(payload);
         message.setStatus(MessageStatusEnum.PENDING);
+        message.setConsumeStatus(ConsumeStatusEnum.PENDING);
         message.setRetryCount(0);
         message.setMaxRetry(3);
         message.setNextRetryTime(LocalDateTime.now());
 
+        List<LocalMessagePO> existingMessages = localMessageService.selectByBusinessKeys(List.of(entry.getEntryId()));
+        boolean activeAttempt = existingMessages != null && existingMessages.stream().anyMatch(item ->
+                item.getConsumeStatus() == null
+                        || item.getConsumeStatus() == ConsumeStatusEnum.PENDING
+                        || item.getConsumeStatus() == ConsumeStatusEnum.UNKNOWN);
+        if (activeAttempt) {
+            throw new ServiceException(ResultCode.PARAM_ERROR,
+                    "分录已有未终态异步过账消息，禁止重复写入: entryId=" + entry.getEntryId());
+        }
         localMessageService.save(message);
         return message;
+    }
+
+    /**
+     * 整张凭证一条异步消息。仅在凭证级开关打开时由过账入口调用。
+     */
+    public LocalMessagePO writeVoucherPostingMessage(AccountingVoucherPO voucher) {
+        if (messagingFeatureProperties == null || !messagingFeatureProperties.isVoucherMessageEnabled()) {
+            throw new ServiceException(ResultCode.PARAM_ERROR, "凭证级过账消息未开启");
+        }
+        List<LocalMessagePO> existing = localMessageService.selectByBusinessKeys(List.of(voucher.getVoucherNo()));
+        boolean active = existing != null && existing.stream().anyMatch(this::isActiveAttempt);
+        if (active) {
+            throw new ServiceException(ResultCode.PARAM_ERROR,
+                    "凭证已有未终态过账消息，禁止再写凭证级消息: " + voucher.getVoucherNo());
+        }
+        PostingMessagePayload body = new PostingMessagePayload();
+        body.setVoucherNo(voucher.getVoucherNo());
+        body.setTxnNo(voucher.getTxnNo());
+        body.setTraceNo(voucher.getTraceNo());
+        body.setBizType("POSTING_VOUCHER");
+        body.setAttemptNo(1);
+        body.setAccountingDate(voucher.getAccountingDate());
+        LocalMessagePO message = new LocalMessagePO();
+        message.setMessageId(UUID.randomUUID().toString().replace("-", ""));
+        message.setTopic(POSTING_TOPIC);
+        message.setTag("POSTING_VOUCHER");
+        message.setBizType("POSTING_VOUCHER");
+        message.setBusinessKey(voucher.getVoucherNo());
+        message.setAttemptNo(1);
+        message.setPayload(JSON.toJSONString(body));
+        message.setStatus(MessageStatusEnum.PENDING);
+        message.setConsumeStatus(ConsumeStatusEnum.PENDING);
+        message.setRetryCount(0);
+        message.setMaxRetry(3);
+        message.setNextRetryTime(LocalDateTime.now());
+        localMessageService.save(message);
+        return message;
+    }
+
+    /**
+     * 凭证级消息在一个事务内按分录逐条过账，不按账户合并金额。
+     */
+    public void consumeVoucherPostingMessage(PostingMessagePayload payload) {
+        if (payload == null || StrUtil.isBlank(payload.getVoucherNo())) {
+            throw new ServiceException(ResultCode.PARAM_ERROR, "凭证级过账消息缺少凭证号");
+        }
+        AccountingVoucherPO voucher = accountingVoucherRepository.selectByVoucherNoSimple(payload.getVoucherNo());
+        if (voucher == null) {
+            throw new ServiceException(ResultCode.VOUCHER_NOT_FOUND, "凭证不存在: " + payload.getVoucherNo());
+        }
+        if (voucher.getStatus() == VoucherStatusEnum.REVERSED) {
+            throw new ServiceException(ResultCode.VOUCHER_STATUS_ILLEGAL,
+                    "凭证已冲销，拒绝凭证级过账: " + payload.getVoucherNo());
+        }
+        List<AccountingVoucherEntryPO> entries = accountingVoucherRepository.selectEntriesByVoucherNo(payload.getVoucherNo());
+        if (entries == null) {
+            entries = List.of();
+        }
+        List<AccountingVoucherEntryPO> pending = new java.util.ArrayList<>();
+        for (AccountingVoucherEntryPO entry : entries) {
+            if (entry.getBuffered() != null && entry.getBuffered() == 1) {
+                continue;
+            }
+            if (entry.getStatus() == VoucherEntryStatusEnum.POSTED) {
+                assertPostedDetailExists(payload.getVoucherNo(), entry.getEntryId());
+                continue;
+            }
+            assertNoDetailBeforePosting(payload.getVoucherNo(), entry.getEntryId());
+            pending.add(entry);
+        }
+        if (!pending.isEmpty()) {
+            pending.sort(java.util.Comparator.comparing(AccountingVoucherEntryPO::getAccountNo,
+                    java.util.Comparator.nullsLast(String::compareTo)));
+            postingDomainService.executeRealTimePosting(voucher, pending);
+        }
+        updateStatusIfAllNonBufferPosted(payload.getVoucherNo());
+    }
+
+    private boolean isActiveAttempt(LocalMessagePO message) {
+        return message.getConsumeStatus() == null
+                || message.getConsumeStatus() == ConsumeStatusEnum.PENDING
+                || message.getConsumeStatus() == ConsumeStatusEnum.UNKNOWN;
     }
 
     /**
@@ -161,6 +258,10 @@ public class AsyncPostingDomainService {
             || StrUtil.isBlank(payload.getAccountNo())) {
             throw new ServiceException(ResultCode.PARAM_ERROR, "异步过账消息体核心参数缺失");
         }
+        if ("POSTING_VOUCHER".equals(payload.getBizType())) {
+            consumeVoucherPostingMessage(payload);
+            return;
+        }
         if (payload.getAmount() == null || payload.getChangeDirection() == null) {
             throw new ServiceException(ResultCode.PARAM_ERROR, "异步过账消息体金额或变动方向缺失");
         }
@@ -179,9 +280,11 @@ public class AsyncPostingDomainService {
         }
 
         if (entry.getStatus() == VoucherEntryStatusEnum.POSTED) {
-            log.info("[ASYNC-POSTING] 分录已过账，幂等跳过: entryId={}", payload.getEntryId());
+            assertPostedDetailExists(payload.getVoucherNo(), entry.getEntryId());
+            log.info("[ASYNC-POSTING] 分录已过账且明细存在，幂等跳过: entryId={}", payload.getEntryId());
             return;
         }
+        assertNoDetailBeforePosting(payload.getVoucherNo(), entry.getEntryId());
 
         // 3. 查询并校验关联凭证（严格由凭证驱动，元数据完整性预检）
         AccountingVoucherPO voucher = accountingVoucherRepository.selectByVoucherNoSimple(payload.getVoucherNo());
@@ -193,24 +296,40 @@ public class AsyncPostingDomainService {
             log.error("[ASYNC-POSTING] 异步过账凭证事务号缺失: voucherNo={}", payload.getVoucherNo());
             throw new ServiceException(ResultCode.PARAM_ERROR, "异步过账凭证事务号(txnNo)缺失，拒绝过账: voucherNo=" + payload.getVoucherNo());
         }
+        if (voucher.getStatus() == VoucherStatusEnum.REVERSED) {
+            throw new ServiceException(ResultCode.VOUCHER_STATUS_ILLEGAL,
+                    "凭证已冲销，拒绝异步过账: voucherNo=" + payload.getVoucherNo());
+        }
+        requireEntryFacts(entry);
+        if (StrUtil.isNotBlank(payload.getAccountNo()) && !payload.getAccountNo().equals(entry.getAccountNo())) {
+            log.error("[ASYNC-POSTING] 消息账户与分录不一致，以分录为准: entryId={} payloadAccount={} entryAccount={}",
+                    entry.getEntryId(), payload.getAccountNo(), entry.getAccountNo());
+        }
 
-        // 4. 查询主账户并校验状态（Fast-Fail）
-        AccountPO account = accountRepository.selectByAccountNo(payload.getAccountNo());
-        AccountValidator.validateExists(account, payload.getAccountNo());
-        AccountValidator.validatePostable(account, payload.getChangeDirection());
+        // 4. 查询主账户并校验状态（Fast-Fail），金额和方向以数据库分录为准
+        String accountNo = entry.getAccountNo();
+        AccountPO account = accountRepository.selectByAccountNo(accountNo);
+        AccountValidator.validateExists(account, accountNo);
+        AccountValidator.validatePostable(account, entry.getChangeDirection().getCode());
 
         // 5. 按 account_no 加悲观锁（行锁，获取最新持久态）
         List<AccountPO> lockedAccounts = accountRepository.selectForUpdateBatch(
-            Collections.singletonList(payload.getAccountNo()));
+            Collections.singletonList(accountNo));
         if (lockedAccounts.isEmpty()) {
             throw new AccountException(ResultCode.ACCOUNT_NOT_FOUND,
-                "加锁查询账户为空: accountNo=" + payload.getAccountNo());
+                "加锁查询账户为空: accountNo=" + accountNo);
         }
         AccountPO lockedAccount = lockedAccounts.get(0);
-        AccountValidator.validatePostable(lockedAccount, payload.getChangeDirection());
+        entry = reloadEntry(payload.getVoucherNo(), payload.getEntryId());
+        if (entry.getStatus() == VoucherEntryStatusEnum.POSTED) {
+            assertPostedDetailExists(payload.getVoucherNo(), entry.getEntryId());
+            return;
+        }
+        requireEntryFacts(entry);
+        AccountValidator.validatePostable(lockedAccount, entry.getChangeDirection().getCode());
 
         // 6. 查询子账户并加锁（精准过滤可用余额子账户）
-        List<SubAccountPO> subs = subAccountRepository.selectForUpdate(payload.getAccountNo());
+        List<SubAccountPO> subs = subAccountRepository.selectForUpdate(accountNo);
         SubAccountPO subAccount = subs != null
             ? subs.stream().filter(s -> BalanceTypeEnum.AVAILABLE.equals(s.getBalanceType())).findFirst().orElse(null)
             : null;
@@ -220,8 +339,8 @@ public class AsyncPostingDomainService {
         BigDecimal subOldBalance = subAccount != null ? subAccount.getBalance() : null;
 
         // 获取科目配置（优先按消息科目查，为空按账户科目查，再查不到从账户现有方向兜底）
-        String targetSubjectCode = StrUtil.isNotBlank(payload.getSubjectCode())
-                ? payload.getSubjectCode()
+        String targetSubjectCode = StrUtil.isNotBlank(entry.getSubjectCode())
+                ? entry.getSubjectCode()
                 : lockedAccount.getSubjectCode();
         SubjectBalanceDirectionEnum subjectDir = null;
         if (StrUtil.isNotBlank(targetSubjectCode)) {
@@ -236,8 +355,9 @@ public class AsyncPostingDomainService {
                     : SubjectBalanceDirectionEnum.DEBIT;
         }
 
-        DebitCreditEnum entryDc = DebitCreditEnum.fromCode(payload.getDebitCredit());
-        ChangeDirectionEnum entryChangeDir = ChangeDirectionEnum.fromCode(payload.getChangeDirection());
+        DebitCreditEnum entryDc = entry.getDebitCredit();
+        ChangeDirectionEnum entryChangeDir = entry.getChangeDirection();
+        BigDecimal amount = entry.getAmount();
 
         // 8. 试算新余额与方向（遵循绝对值法则，支持表外及双向翻转）
         AccountBalanceResult mainResult = AccountBalanceCalculator.calculate(
@@ -246,7 +366,7 @@ public class AsyncPostingDomainService {
             subjectDir,
             entryDc,
             entryChangeDir,
-            payload.getAmount()
+            amount
         );
         BigDecimal newBalance = mainResult.getNewBalance();
 
@@ -261,7 +381,7 @@ public class AsyncPostingDomainService {
                 subjectDir,
                 entryDc,
                 entryChangeDir,
-                payload.getAmount()
+                amount
             );
             subNewBalance = subResult.getNewBalance();
             subAccount.setBalance(subNewBalance);
@@ -281,21 +401,21 @@ public class AsyncPostingDomainService {
             .setTxnNo(voucher.getTxnNo())
             .setTraceNo(voucher.getTraceNo())
             .setTraceSeq(voucher.getTraceSeq() != null ? voucher.getTraceSeq() : 0)
-            .setSubjectCode(payload.getSubjectCode())
-            .setAccountNo(payload.getAccountNo())
+            .setSubjectCode(entry.getSubjectCode())
+            .setAccountNo(entry.getAccountNo())
             .setBusinessCode(voucher.getBusinessCode())
             .setTradingCode(voucher.getTradingCode())
             .setPayChannel(voucher.getPayChannel())
             .setTradeType(voucher.getTradeType())
             .setTradeTime(voucher.getTradeTime())
-            .setDebitCredit(DebitCreditEnum.fromCode(payload.getDebitCredit()))
+            .setDebitCredit(entryDc)
             .setChangeDirection(mainResult.getChangeDirection())
-            .setCurrency(payload.getCurrency())
+            .setCurrency(entry.getCurrency())
             .setPreBalance(oldBalance)
-            .setAmount(payload.getAmount())
+            .setAmount(amount)
             .setPostBalance(newBalance)
             .setAccountingDate(voucher.getAccountingDate())
-            .setSummary(StrUtil.isNotBlank(payload.getSummary()) ? payload.getSummary() : voucher.getSummary())
+            .setSummary(StrUtil.isNotBlank(entry.getSummary()) ? entry.getSummary() : voucher.getSummary())
             .setTenantId(voucher.getTenantId());
         accountDetailMapper.insert(detail);
 
@@ -307,21 +427,19 @@ public class AsyncPostingDomainService {
                 .setTxnNo(voucher.getTxnNo())
                 .setTraceNo(voucher.getTraceNo())
                 .setTraceSeq(voucher.getTraceSeq() != null ? voucher.getTraceSeq() : 0)
-                .setAccountNo(payload.getAccountNo())
+                .setAccountNo(entry.getAccountNo())
                 .setBalanceType(subAccount.getBalanceType() != null ? subAccount.getBalanceType() : BalanceTypeEnum.AVAILABLE)
                 .setTradingCode(voucher.getTradingCode())
                 .setTradeType(voucher.getTradeType())
                 .setTradeTime(voucher.getTradeTime())
-                .setDebitCredit(DebitCreditEnum.fromCode(payload.getDebitCredit()))
-                .setChangeDirection(payload.getChangeDirection() == 1
-                    ? ChangeDirectionEnum.INCREASE
-                    : ChangeDirectionEnum.DECREASE)
-                .setCurrency(payload.getCurrency())
+                .setDebitCredit(entryDc)
+                .setChangeDirection(mainResult.getChangeDirection())
+                .setCurrency(entry.getCurrency())
                 .setPreBalance(subOldBalance)
-                .setAmount(payload.getAmount())
+                .setAmount(amount)
                 .setPostBalance(subNewBalance)
                 .setAccountingDate(voucher.getAccountingDate())
-                .setSummary(StrUtil.isNotBlank(payload.getSummary()) ? payload.getSummary() : voucher.getSummary())
+                .setSummary(StrUtil.isNotBlank(entry.getSummary()) ? entry.getSummary() : voucher.getSummary())
                 .setTenantId(voucher.getTenantId());
             subAccountDetailMapper.insert(subDetail);
         }
@@ -329,15 +447,121 @@ public class AsyncPostingDomainService {
         // 13. 更新分录状态为已过账
         entry.setStatus(VoucherEntryStatusEnum.POSTED);
         entry.setBalanceUpdateTime(LocalDateTime.now());
-        accountingVoucherRepository.updateEntryById(entry);
+        accountingVoucherRepository.markEntryPosted(entry);
 
         // 14. 检查并联动更新凭证/事务状态
         updateStatusIfAllNonBufferPosted(payload.getVoucherNo());
 
-        // 15. 更新本地消息状态为已发送
-        localMessageService.markSent(payload.getEntryId());
+        // 消费确认由 PostingMessageConsumer 在同一事务内按本地 messageId 调用 markConsumeConfirmed。
+        // 这里不再 markSent(entryId)：那会按业务键改投递状态。
 
-        log.info("[ASYNC-POSTING] 异步过账成功: entryId={}, accountNo={}", payload.getEntryId(), payload.getAccountNo());
+        log.info("[ASYNC-POSTING] 异步过账成功: entryId={}, accountNo={}", entry.getEntryId(), entry.getAccountNo());
+    }
+
+    /**
+     * 明细唯一键冲突并且原事务已回滚后，在新事务里重查分录和明细。
+     */
+    public DuplicateDetailOutcome reconcileDuplicateDetail(String voucherNo, String entryId,
+                                                           String messageId, Integer attemptNo) {
+        DuplicateDetailOutcome outcome = transactionTemplate.execute(status -> {
+            AccountingVoucherEntryPO latest = reloadEntry(voucherNo, entryId);
+            boolean posted = latest.getStatus() == VoucherEntryStatusEnum.POSTED;
+            boolean hasDetail = detailExists(voucherNo, entryId);
+            if (posted && hasDetail) {
+                return DuplicateDetailOutcome.IDEMPOTENT;
+            }
+            if (posted || hasDetail) {
+                return DuplicateDetailOutcome.BLOCK;
+            }
+            return DuplicateDetailOutcome.ABSENT;
+        });
+        if (outcome == DuplicateDetailOutcome.IDEMPOTENT && StrUtil.isNotBlank(messageId) && attemptNo != null) {
+            transactionTemplate.execute(status -> {
+                localMessageService.markConsumeConfirmed(messageId, attemptNo);
+                return null;
+            });
+        }
+        return outcome;
+    }
+
+    private boolean detailExists(String voucherNo, String entryId) {
+        List<AccountDetailPO> details = accountDetailMapper.selectByVoucherNo(voucherNo);
+        return details != null && details.stream().anyMatch(detail -> entryId.equals(detail.getEntryId()));
+    }
+
+    public enum DuplicateDetailOutcome {
+        IDEMPOTENT,
+        BLOCK,
+        ABSENT
+    }
+
+    /**
+     * 消费事务已经回滚后调用。记录本次尝试失败。
+     * 没有任何已过账分录时，把凭证、事务、流水记为失败。已有过账分录时只告警。
+     */
+    public void recordTerminalConsumeFailure(String voucherNo, String messageId, Integer attemptNo,
+                                             String errorCode, String errorMessage) {
+        transactionTemplate.execute(status -> {
+            boolean insufficient = "2001".equals(errorCode);
+            LocalDateTime nextCompensateTime = insufficient ? LocalDateTime.now().plusSeconds(60) : null;
+            if (StrUtil.isNotBlank(messageId) && attemptNo != null) {
+                localMessageService.markConsumeFailed(messageId, attemptNo, errorCode, errorMessage, nextCompensateTime);
+            }
+            List<AccountingVoucherEntryPO> entries = accountingVoucherRepository.selectEntriesByVoucherNo(voucherNo);
+            boolean partialPosted = entries != null && entries.stream()
+                    .anyMatch(item -> item.getStatus() == VoucherEntryStatusEnum.POSTED);
+            AccountingVoucherPO voucher = accountingVoucherRepository.selectByVoucherNoSimple(voucherNo);
+            if (partialPosted || voucher == null || voucher.getStatus() == VoucherStatusEnum.POSTED
+                    || voucher.getStatus() == VoucherStatusEnum.REVERSED) {
+                log.error("[ASYNC-POSTING] 异步消费终止，凭证已有过账或终态，不改凭证状态、不冲账: voucherNo={} errorCode={}",
+                        voucherNo, errorCode);
+                return null;
+            }
+            voucher.setStatus(VoucherStatusEnum.FAILED);
+            voucher.setFailReason(errorMessage);
+            accountingVoucherRepository.updateById(voucher);
+            if (StrUtil.isNotBlank(voucher.getTxnNo())) {
+                transactionRepository.updateStatusByTxnNo(
+                        voucher.getTxnNo(), TransactionStatusEnum.FAILED, errorMessage, LocalDateTime.now());
+            }
+            if (StrUtil.isNotBlank(voucher.getTraceNo())) {
+                businessRecordRepository.updateStatusByTraceNo(voucher.getTraceNo(), BusinessRecordStatusEnum.FAILED);
+            }
+            return null;
+        });
+    }
+
+    private AccountingVoucherEntryPO reloadEntry(String voucherNo, String entryId) {
+        return accountingVoucherRepository.selectEntriesByVoucherNo(voucherNo).stream()
+                .filter(item -> entryId.equals(item.getEntryId()))
+                .findFirst()
+                .orElseThrow(() -> new AccountException(ResultCode.DATA_NOT_FOUND, "分录不存在: " + entryId));
+    }
+
+    private void requireEntryFacts(AccountingVoucherEntryPO entry) {
+        if (StrUtil.isBlank(entry.getAccountNo()) || entry.getAmount() == null
+                || entry.getChangeDirection() == null || entry.getDebitCredit() == null) {
+            throw new ServiceException(ResultCode.PARAM_ERROR,
+                    "分录记账要素不完整，拒绝按消息体过账: entryId=" + entry.getEntryId());
+        }
+    }
+
+    private void assertPostedDetailExists(String voucherNo, String entryId) {
+        List<AccountDetailPO> details = accountDetailMapper.selectByVoucherNo(voucherNo);
+        boolean exists = details != null && details.stream().anyMatch(detail -> entryId.equals(detail.getEntryId()));
+        if (!exists) {
+            throw new ServiceException(ResultCode.DATA_NOT_FOUND,
+                    "分录已过账但缺少账户明细，禁止补记: voucherNo=" + voucherNo + ", entryId=" + entryId);
+        }
+    }
+
+    private void assertNoDetailBeforePosting(String voucherNo, String entryId) {
+        List<AccountDetailPO> details = accountDetailMapper.selectByVoucherNo(voucherNo);
+        boolean exists = details != null && details.stream().anyMatch(detail -> entryId.equals(detail.getEntryId()));
+        if (exists) {
+            throw new ServiceException(ResultCode.VOUCHER_STATUS_ILLEGAL,
+                    "分录未过账但已有账户明细，禁止重复记账: voucherNo=" + voucherNo + ", entryId=" + entryId);
+        }
     }
 
     /**

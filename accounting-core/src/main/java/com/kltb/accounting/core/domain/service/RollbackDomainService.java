@@ -6,6 +6,7 @@ import com.kltb.accounting.api.constant.ResultCode;
 import com.kltb.accounting.core.domain.enums.*;
 import com.kltb.accounting.core.infrastructure.account.AccountBalanceCalculator;
 import com.kltb.accounting.core.infrastructure.account.AccountBalanceResult;
+import com.kltb.accounting.core.infrastructure.account.BusinessNoGenerator;
 import com.kltb.accounting.core.infrastructure.messaging.LocalMessageService;
 import com.kltb.accounting.core.infrastructure.persistence.entity.*;
 import com.kltb.accounting.core.infrastructure.persistence.repository.*;
@@ -56,6 +57,11 @@ public class RollbackDomainService {
     private final BufferPostingDetailRepository bufferPostingDetailRepository;
     private final DistributedLockTemplate distributedLockTemplate;
     private final SubjectRepository subjectRepository;
+    private final BusinessNoGenerator businessNoGenerator;
+
+    private static final int VOUCHER_NO_MAX_LENGTH = 32;
+    private static final int ENTRY_ID_MAX_LENGTH = 32;
+    private static final int TRACE_NO_MAX_LENGTH = 64;
 
     /**
      * 实时过账失败回滚（事务外调用，使用独立事务更新状态）
@@ -85,14 +91,16 @@ public class RollbackDomainService {
                 }
             }
 
-            // 3. 更新 t_accounting_voucher 状态为过账失败
+            // 3. 已有过账分录时不改凭证和分录，避免把部分过账盖成整笔失败
             if (voucherNo != null) {
-                accountingVoucherRepository.updateStatusByVoucherNo(voucherNo, VoucherStatusEnum.FAILED.getCode());
-
-                // 4. 更新所有分录状态为过账失败
                 List<AccountingVoucherEntryPO> entries = accountingVoucherRepository.selectEntriesByVoucherNo(voucherNo);
-                for (AccountingVoucherEntryPO entry : entries) {
-                    if (entry.getStatus() != VoucherEntryStatusEnum.POSTED) {
+                boolean anyPosted = entries != null && entries.stream()
+                        .anyMatch(entry -> entry.getStatus() == VoucherEntryStatusEnum.POSTED);
+                if (anyPosted) {
+                    log.error("[ROLLBACK] 凭证已有过账分录，不改凭证状态、不改分录: voucherNo={}", voucherNo);
+                } else if (entries != null) {
+                    accountingVoucherRepository.updateStatusByVoucherNo(voucherNo, VoucherStatusEnum.FAILED.getCode());
+                    for (AccountingVoucherEntryPO entry : entries) {
                         entry.setStatus(VoucherEntryStatusEnum.FAILED);
                         accountingVoucherRepository.updateEntryById(entry);
                     }
@@ -186,7 +194,7 @@ public class RollbackDomainService {
 
                 // 4. 作废待发送的本地消息（防止 MQ 消费端继续入账）
                 if (!allEntryIds.isEmpty()) {
-                    localMessageService.markFailedByBusinessKeys(allEntryIds, "流水回滚作废: " + safeReason);
+                    localMessageService.cancelActiveAttempts(allEntryIds, "流水回滚作废: " + safeReason);
                 }
 
                 // 5. 作废缓冲记账明细（防止 Job 批处理再次入账）
@@ -216,8 +224,7 @@ public class RollbackDomainService {
     /**
      * 单边记账回滚（异步分录失败，实时分录已提交）
      * <p>
-     * 生成反向凭证号（REV + 原 voucherNo），写入 t_accounting_voucher 一条真实记录。
-     * 反向分录使用新 entryId（REV_ENTRY + 序号），避免唯一约束冲突。
+     * 反向凭证使用独立凭证号、跟踪号和分录号，避免撞 uk_voucher_no、uk_trace_no、uk_entry_id。
      */
     public void executeRollbackForAsyncFailure(
         String voucherNo,
@@ -265,6 +272,12 @@ public class RollbackDomainService {
                     origVoucher.getTraceNo(), BusinessRecordStatusEnum.FAILED);
             }
 
+            List<String> entryIds = accountingVoucherRepository.selectEntriesByVoucherNo(voucherNo).stream()
+                    .map(AccountingVoucherEntryPO::getEntryId)
+                    .filter(StrUtil::isNotBlank)
+                    .toList();
+            localMessageService.cancelActiveAttempts(entryIds, failReason);
+
             return null;
         });
     }
@@ -277,14 +290,22 @@ public class RollbackDomainService {
             List<AccountingVoucherEntryPO> postedEntries,
             String failReason) {
         String voucherNo = origVoucher.getVoucherNo();
-        String reverseVoucherNo = "REV" + voucherNo;
+        String reverseVoucherNo = requireBoundedNo(
+                businessNoGenerator.generateVoucherNo("REV", origVoucher.getAccountingDate()),
+                VOUCHER_NO_MAX_LENGTH,
+                "反向凭证号");
+        String reverseTraceNo = requireBoundedNo(
+                businessNoGenerator.generateTraceNo("RVT", origVoucher.getAccountingDate()),
+                TRACE_NO_MAX_LENGTH,
+                "反向跟踪号");
+        Integer reverseTraceSeq = 1;
 
         // 写入反向凭证记录
         AccountingVoucherPO reverseVoucher = new AccountingVoucherPO();
         reverseVoucher.setVoucherNo(reverseVoucherNo)
             .setTxnNo(origVoucher.getTxnNo())
-            .setTraceNo(origVoucher.getTraceNo())
-            .setTraceSeq(origVoucher.getTraceSeq())
+            .setTraceNo(reverseTraceNo)
+            .setTraceSeq(reverseTraceSeq)
             .setVoucherType(origVoucher.getVoucherType())
             .setPostingType(origVoucher.getPostingType())
             .setBusinessCode(origVoucher.getBusinessCode())
@@ -304,10 +325,11 @@ public class RollbackDomainService {
         // 遵循并发控制规范：多账户加锁必须 account_no 升序
         postedEntries.sort(Comparator.comparing(AccountingVoucherEntryPO::getAccountNo));
 
-        int seq = 0;
         for (AccountingVoucherEntryPO entry : postedEntries) {
-            seq++;
-            String reverseEntryId = "REV_ENTRY" + seq;
+            String reverseEntryId = requireBoundedNo(
+                    businessNoGenerator.generateEntryId("RVE"),
+                    ENTRY_ID_MAX_LENGTH,
+                    "反向分录号");
 
             // 查询账户并加行锁
             AccountPO account = accountRepository.selectForUpdate(entry.getAccountNo());
@@ -389,8 +411,8 @@ public class RollbackDomainService {
             reverseDetail.setVoucherNo(reverseVoucherNo)
                 .setEntryId(reverseEntryId)
                 .setTxnNo(origVoucher.getTxnNo())
-                .setTraceNo(origVoucher.getTraceNo())
-                .setTraceSeq(origVoucher.getTraceSeq())
+                .setTraceNo(reverseTraceNo)
+                .setTraceSeq(reverseTraceSeq)
                 .setSubjectCode(account.getSubjectCode())
                 .setAccountNo(entry.getAccountNo())
                 .setBusinessCode(origVoucher.getBusinessCode())
@@ -414,8 +436,8 @@ public class RollbackDomainService {
                 reverseSubDetail.setVoucherNo(reverseVoucherNo)
                     .setEntryId(reverseEntryId)
                     .setTxnNo(origVoucher.getTxnNo())
-                    .setTraceNo(origVoucher.getTraceNo())
-                    .setTraceSeq(origVoucher.getTraceSeq())
+                    .setTraceNo(reverseTraceNo)
+                    .setTraceSeq(reverseTraceSeq)
                     .setAccountNo(entry.getAccountNo())
                     .setBalanceType(subAccount.getBalanceType() != null ? subAccount.getBalanceType() : BalanceTypeEnum.AVAILABLE)
                     .setTradingCode(origVoucher.getTradingCode())
@@ -515,6 +537,10 @@ public class RollbackDomainService {
 
         if (vouchers != null && !vouchers.isEmpty()) {
             for (AccountingVoucherPO v : vouchers) {
+                // 反向凭证不是待清理的原凭证
+                if (StrUtil.isNotBlank(v.getOrigVoucherNo())) {
+                    continue;
+                }
                 // 凭证未处于 FAILED 或 REVERSED，需要回滚清理
                 if (v.getStatus() != VoucherStatusEnum.FAILED && v.getStatus() != VoucherStatusEnum.REVERSED) {
                     return true;
@@ -522,10 +548,25 @@ public class RollbackDomainService {
                 // 检查分录中是否有 POSTED 或 PENDING 分录
                 List<AccountingVoucherEntryPO> entries = accountingVoucherRepository.selectEntriesByVoucherNo(v.getVoucherNo());
                 if (entries != null) {
+                    List<AccountDetailPO> details = accountDetailRepository.selectByVoucherNo(v.getVoucherNo());
+                    if (details == null) {
+                        details = List.of();
+                    }
+                    List<String> entryIds = new ArrayList<>();
                     for (AccountingVoucherEntryPO entry : entries) {
                         if (entry.getStatus() == VoucherEntryStatusEnum.POSTED || entry.getStatus() == VoucherEntryStatusEnum.PENDING) {
                             return true;
                         }
+                        boolean hasDetail = details.stream().anyMatch(detail -> entry.getEntryId().equals(detail.getEntryId()));
+                        if (entry.getStatus() != VoucherEntryStatusEnum.POSTED && hasDetail) {
+                            return true;
+                        }
+                        if (StrUtil.isNotBlank(entry.getEntryId())) {
+                            entryIds.add(entry.getEntryId());
+                        }
+                    }
+                    if (hasActiveAttempt(entryIds)) {
+                        return true;
                     }
                 }
                 // 检查是否存在未删除的辅助核算明细
@@ -550,5 +591,72 @@ public class RollbackDomainService {
         }
 
         return false;
+    }
+
+    /**
+     * 失败凭证能否再次过账。已过账分录、已有明细、反向凭证或未终态消息都拒绝。
+     */
+    public void assertSafeToRepost(String voucherNo) {
+        AccountingVoucherPO voucher = accountingVoucherRepository.selectByVoucherNoSimple(voucherNo);
+        if (voucher == null) {
+            throw new ServiceException(ResultCode.VOUCHER_NOT_FOUND, "凭证不存在: " + voucherNo);
+        }
+        if (StrUtil.isNotBlank(voucher.getOrigVoucherNo())) {
+            throw new ServiceException(ResultCode.VOUCHER_STATUS_ILLEGAL,
+                    "反向凭证禁止再次过账: " + voucherNo);
+        }
+        if (voucher.getStatus() != VoucherStatusEnum.PENDING && voucher.getStatus() != VoucherStatusEnum.FAILED) {
+            throw new ServiceException(ResultCode.VOUCHER_STATUS_ILLEGAL,
+                    "仅未过账或过账失败的凭证允许重试: " + voucherNo);
+        }
+        List<AccountingVoucherPO> reversals = accountingVoucherRepository.selectReversalByOrig(voucherNo);
+        if (reversals != null && !reversals.isEmpty()) {
+            throw new ServiceException(ResultCode.VOUCHER_STATUS_ILLEGAL,
+                    "已存在反向凭证，禁止重试过账: " + voucherNo);
+        }
+        List<AccountingVoucherEntryPO> entries = accountingVoucherRepository.selectEntriesByVoucherNo(voucherNo);
+        List<AccountDetailPO> details = accountDetailRepository.selectByVoucherNo(voucherNo);
+        if (details == null) {
+            details = List.of();
+        }
+        List<String> entryIds = new ArrayList<>();
+        if (entries != null) {
+            for (AccountingVoucherEntryPO entry : entries) {
+                boolean hasDetail = details.stream().anyMatch(detail -> entry.getEntryId().equals(detail.getEntryId()));
+                if (entry.getStatus() == VoucherEntryStatusEnum.POSTED || hasDetail) {
+                    throw new ServiceException(ResultCode.VOUCHER_STATUS_ILLEGAL,
+                            "凭证已有过账分录或账户明细，禁止重试过账: " + voucherNo);
+                }
+                if (StrUtil.isNotBlank(entry.getEntryId())) {
+                    entryIds.add(entry.getEntryId());
+                }
+            }
+        }
+        if (hasActiveAttempt(entryIds)) {
+            throw new ServiceException(ResultCode.VOUCHER_STATUS_ILLEGAL,
+                    "存在未终态异步过账消息，禁止重试过账: " + voucherNo);
+        }
+    }
+
+    private boolean hasActiveAttempt(List<String> entryIds) {
+        if (entryIds == null || entryIds.isEmpty()) {
+            return false;
+        }
+        List<LocalMessagePO> messages = localMessageService.selectByBusinessKeys(entryIds);
+        if (messages == null) {
+            return false;
+        }
+        return messages.stream().anyMatch(message ->
+                message.getConsumeStatus() == null
+                        || message.getConsumeStatus() == ConsumeStatusEnum.PENDING
+                        || message.getConsumeStatus() == ConsumeStatusEnum.UNKNOWN);
+    }
+
+    private String requireBoundedNo(String value, int maxLength, String fieldName) {
+        if (StrUtil.isBlank(value) || value.length() > maxLength) {
+            throw new ServiceException(ResultCode.SYSTEM_ERROR,
+                    fieldName + "长度非法，拒绝写入反向凭证: value=" + value);
+        }
+        return value;
     }
 }

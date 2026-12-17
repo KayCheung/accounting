@@ -4,7 +4,10 @@ import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.kltb.accounting.api.constant.ResultCode;
 import com.kltb.accounting.api.request.LocalMessagePageQueryRequest;
+import com.kltb.accounting.core.domain.enums.ConsumeStatusEnum;
+import com.kltb.accounting.core.shared.exception.ServiceException;
 import com.kltb.accounting.core.domain.enums.MessageStatusEnum;
 import com.kltb.accounting.core.infrastructure.persistence.entity.LocalMessagePO;
 import com.kltb.accounting.core.infrastructure.persistence.mapper.LocalMessageMapper;
@@ -66,12 +69,20 @@ public class LocalMessageService {
         po.setMessageId(message.getMessageId())
                 .setTopic(message.getTopic())
                 .setTag(message.getTag())
+                .setBizType(isBlank(message.getBizType()) ? "POSTING_ENTRY" : message.getBizType())
                 .setBusinessKey(message.getBusinessKey())
+                .setAttemptNo(message.getAttemptNo() != null ? message.getAttemptNo() : 1)
+                .setParentMessageId(message.getParentMessageId())
                 .setPayload(message.getPayload())
                 .setStatus(message.getStatus() != null ? message.getStatus() : MessageStatusEnum.PENDING)
+                .setConsumeStatus(message.getConsumeStatus() != null ? message.getConsumeStatus() : ConsumeStatusEnum.PENDING)
+                .setConsumeErrorCode(message.getConsumeErrorCode() != null ? message.getConsumeErrorCode() : "")
+                .setConsumeErrorMessage(message.getConsumeErrorMessage() != null ? message.getConsumeErrorMessage() : "")
+                .setConsumeTime(message.getConsumeTime())
                 .setRetryCount(message.getRetryCount() != null ? message.getRetryCount() : 0)
                 .setMaxRetry((message.getMaxRetry() != null && message.getMaxRetry() > 0) ? message.getMaxRetry() : DEFAULT_MAX_RETRY)
-                .setNextRetryTime(message.getNextRetryTime() != null ? message.getNextRetryTime() : LocalDateTime.now());
+                .setNextRetryTime(message.getNextRetryTime() != null ? message.getNextRetryTime() : LocalDateTime.now())
+                .setNextCompensateTime(message.getNextCompensateTime());
         localMessageMapper.insert(po);
     }
 
@@ -92,14 +103,115 @@ public class LocalMessageService {
             throw new IllegalArgumentException("messageId 不能为空");
         }
         LocalDateTime now = LocalDateTime.now();
+        int affected = localMessageMapper.update(
+                null,
+                new LambdaUpdateWrapper<LocalMessagePO>()
+                        .eq(LocalMessagePO::getMessageId, messageId)
+                        .eq(LocalMessagePO::getStatus, MessageStatusEnum.PENDING)
+                        .set(LocalMessagePO::getStatus, MessageStatusEnum.SENT)
+                        .set(LocalMessagePO::getSendTime, now)
+                        .set(LocalMessagePO::getUpdateTime, now)
+        );
+        if (affected == 0) {
+            log.info("[LOCAL-MSG] 未更新投递状态，消息不存在或已不是待发送: messageId={}", messageId);
+        }
+    }
+
+    /**
+     * 在账务事务内确认本尝试消费成功。
+     * 只把待确认(0)改为已确认(1)。存量未知(9)和已取消不在这里改写。
+     *
+     * @param messageId 本地消息 ID
+     * @param attemptNo 尝试序号
+     */
+    public void markConsumeConfirmed(String messageId, Integer attemptNo) {
+        if (isBlank(messageId) || attemptNo == null) {
+            throw new IllegalArgumentException("messageId / attemptNo 不能为空");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        int affected = localMessageMapper.update(
+                null,
+                new LambdaUpdateWrapper<LocalMessagePO>()
+                        .eq(LocalMessagePO::getMessageId, messageId)
+                        .eq(LocalMessagePO::getAttemptNo, attemptNo)
+                        .eq(LocalMessagePO::getConsumeStatus, ConsumeStatusEnum.PENDING)
+                        .set(LocalMessagePO::getConsumeStatus, ConsumeStatusEnum.CONFIRMED)
+                        .set(LocalMessagePO::getConsumeTime, now)
+                        .set(LocalMessagePO::getUpdateTime, now)
+        );
+        if (affected == 0) {
+            log.info("[LOCAL-MSG] 消费确认未更新，尝试不存在、已确认或不是待确认: messageId={} attemptNo={}",
+                    messageId, attemptNo);
+        }
+    }
+
+    /**
+     * 账务事务回滚后，在独立事务里把仍待确认的尝试记为消费失败。
+     * 仅 2001 写入下一次补偿时间。已取消或已确认的尝试不改写。
+     */
+    public void markConsumeFailed(String messageId, Integer attemptNo, String errorCode,
+                                  String errorMessage, LocalDateTime nextCompensateTime) {
+        if (isBlank(messageId) || attemptNo == null) {
+            throw new IllegalArgumentException("messageId / attemptNo 不能为空");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        String safeCode = errorCode == null ? "" : errorCode;
+        String safeMessage = errorMessage == null ? "" : errorMessage;
+        if (safeMessage.length() > 255) {
+            safeMessage = safeMessage.substring(0, 255);
+        }
+        int affected = localMessageMapper.update(
+                null,
+                new LambdaUpdateWrapper<LocalMessagePO>()
+                        .eq(LocalMessagePO::getMessageId, messageId)
+                        .eq(LocalMessagePO::getAttemptNo, attemptNo)
+                        .in(LocalMessagePO::getConsumeStatus, ConsumeStatusEnum.PENDING, ConsumeStatusEnum.UNKNOWN)
+                        .set(LocalMessagePO::getConsumeStatus, ConsumeStatusEnum.FAILED)
+                        .set(LocalMessagePO::getConsumeErrorCode, safeCode)
+                        .set(LocalMessagePO::getConsumeErrorMessage, safeMessage)
+                        .set(LocalMessagePO::getConsumeTime, now)
+                        .set(nextCompensateTime != null, LocalMessagePO::getNextCompensateTime, nextCompensateTime)
+                        .set(LocalMessagePO::getUpdateTime, now)
+        );
+        if (affected == 0) {
+            log.info("[LOCAL-MSG] 消费失败未更新，尝试不存在或已终态: messageId={} attemptNo={}", messageId, attemptNo);
+        }
+    }
+
+    /**
+     * 取消仍待确认的尝试。未发送的改为投递失败，已发送的保留已发送。
+     */
+    public void cancelActiveAttempts(List<String> businessKeys, String reason) {
+        if (businessKeys == null || businessKeys.isEmpty()) {
+            return;
+        }
+        log.warn("[LOCAL-MSG] 取消未确认尝试: businessKeys={}, reason={}", businessKeys, reason);
+        LocalDateTime now = LocalDateTime.now();
+        String safeReason = reason == null ? "" : reason;
+        if (safeReason.length() > 255) {
+            safeReason = safeReason.substring(0, 255);
+        }
         localMessageMapper.update(
                 null,
                 new LambdaUpdateWrapper<LocalMessagePO>()
-                        .and(w -> w.eq(LocalMessagePO::getMessageId, messageId)
-                                .or()
-                                .eq(LocalMessagePO::getBusinessKey, messageId))
-                        .set(LocalMessagePO::getStatus, MessageStatusEnum.SENT)
-                        .set(LocalMessagePO::getSendTime, now)
+                        .in(LocalMessagePO::getBusinessKey, businessKeys)
+                        .eq(LocalMessagePO::getStatus, MessageStatusEnum.PENDING)
+                        .in(LocalMessagePO::getConsumeStatus, ConsumeStatusEnum.PENDING, ConsumeStatusEnum.UNKNOWN)
+                        .set(LocalMessagePO::getStatus, MessageStatusEnum.FAILED)
+                        .set(LocalMessagePO::getConsumeStatus, ConsumeStatusEnum.CANCELLED)
+                        .set(LocalMessagePO::getConsumeErrorMessage, safeReason)
+                        .set(LocalMessagePO::getConsumeTime, now)
+                        .set(LocalMessagePO::getUpdateTime, now)
+        );
+        localMessageMapper.update(
+                null,
+                new LambdaUpdateWrapper<LocalMessagePO>()
+                        .in(LocalMessagePO::getBusinessKey, businessKeys)
+                        .eq(LocalMessagePO::getStatus, MessageStatusEnum.SENT)
+                        .in(LocalMessagePO::getConsumeStatus, ConsumeStatusEnum.PENDING, ConsumeStatusEnum.UNKNOWN)
+                        .set(LocalMessagePO::getConsumeStatus, ConsumeStatusEnum.CANCELLED)
+                        .set(LocalMessagePO::getConsumeErrorMessage, safeReason)
+                        .set(LocalMessagePO::getConsumeTime, now)
                         .set(LocalMessagePO::getUpdateTime, now)
         );
     }
@@ -176,6 +288,7 @@ public class LocalMessageService {
 
         LambdaQueryWrapper<LocalMessagePO> wrapper = new LambdaQueryWrapper<LocalMessagePO>()
                 .eq(LocalMessagePO::getStatus, MessageStatusEnum.PENDING)
+                .in(LocalMessagePO::getConsumeStatus, ConsumeStatusEnum.PENDING, ConsumeStatusEnum.UNKNOWN)
                 .le(LocalMessagePO::getNextRetryTime, now)
                 .orderByAsc(LocalMessagePO::getId);
 
@@ -315,6 +428,7 @@ public class LocalMessageService {
 
         LambdaQueryWrapper<LocalMessagePO> wrapper = new LambdaQueryWrapper<LocalMessagePO>()
                 .eq(LocalMessagePO::getStatus, MessageStatusEnum.FAILED)
+                .in(LocalMessagePO::getConsumeStatus, ConsumeStatusEnum.PENDING, ConsumeStatusEnum.UNKNOWN)
                 .lt(maxDeadLetterRetry > 0, LocalMessagePO::getRetryCount, maxDeadLetterRetry)
                 .le(Objects.nonNull(updatedBefore), LocalMessagePO::getUpdateTime, updatedBefore)
                 .ge(Objects.nonNull(createdAfter), LocalMessagePO::getCreateTime, createdAfter)
@@ -325,6 +439,21 @@ public class LocalMessageService {
         }
         wrapper.last("LIMIT " + actualLimit);
         return localMessageMapper.selectList(wrapper);
+    }
+
+    /**
+     * 列出余额不足且已到补偿时间的失败尝试。只查询，不改账。
+     */
+    public List<LocalMessagePO> selectCompensationCandidates(int limit) {
+        int actualLimit = Math.min(Math.max(limit, 1), MAX_SCAN_LIMIT);
+        return localMessageMapper.selectList(
+                new LambdaQueryWrapper<LocalMessagePO>()
+                        .eq(LocalMessagePO::getConsumeStatus, ConsumeStatusEnum.FAILED)
+                        .eq(LocalMessagePO::getConsumeErrorCode, "2001")
+                        .le(LocalMessagePO::getNextCompensateTime, LocalDateTime.now())
+                        .orderByAsc(LocalMessagePO::getId)
+                        .last("LIMIT " + actualLimit)
+        );
     }
 
     /**
@@ -351,7 +480,11 @@ public class LocalMessageService {
                 new LambdaUpdateWrapper<LocalMessagePO>()
                         .eq(LocalMessagePO::getId, id)
                         .eq(LocalMessagePO::getStatus, MessageStatusEnum.FAILED)
+                        .in(LocalMessagePO::getConsumeStatus, ConsumeStatusEnum.PENDING, ConsumeStatusEnum.UNKNOWN)
                         .eq(Objects.nonNull(expectedRetryCount), LocalMessagePO::getRetryCount, expectedRetryCount)
+                        .and(condition -> condition.isNull(LocalMessagePO::getUpdateTime)
+                                .or()
+                                .le(LocalMessagePO::getUpdateTime, now))
                         .set(LocalMessagePO::getUpdateTime, now.plusSeconds(protectSeconds))
         );
         return affected > 0;
@@ -443,20 +576,9 @@ public class LocalMessageService {
      * @return 实际重置成功的记录数
      */
     public int resetToPending(List<String> messageIds) {
-        if (messageIds == null || messageIds.isEmpty()) {
-            return 0;
-        }
-        LocalDateTime now = LocalDateTime.now();
-        return localMessageMapper.update(
-                null,
-                new LambdaUpdateWrapper<LocalMessagePO>()
-                        .in(LocalMessagePO::getMessageId, messageIds)
-                        .eq(LocalMessagePO::getStatus, MessageStatusEnum.FAILED)
-                        .set(LocalMessagePO::getStatus, MessageStatusEnum.PENDING)
-                        .set(LocalMessagePO::getRetryCount, 0)
-                        .set(LocalMessagePO::getNextRetryTime, now)
-                        .set(LocalMessagePO::getUpdateTime, now)
-        );
+        log.warn("[LOCAL-MSG] 拒绝直接重置为待发送: messageIds={}", messageIds);
+        throw new ServiceException(ResultCode.PARAM_ERROR,
+                "禁止把已终态本地消息直接改回待发送，请走受控补偿");
     }
 
     /**
@@ -473,16 +595,9 @@ public class LocalMessageService {
      * @return 实际重置成功的记录数
      */
     public int resetFailedByTimeRange(LocalDateTime startTime, LocalDateTime endTime) {
-        LocalDateTime now = LocalDateTime.now();
-        LambdaUpdateWrapper<LocalMessagePO> wrapper = new LambdaUpdateWrapper<LocalMessagePO>()
-                .eq(LocalMessagePO::getStatus, MessageStatusEnum.FAILED)
-                .ge(Objects.nonNull(startTime), LocalMessagePO::getCreateTime, startTime)
-                .le(Objects.nonNull(endTime), LocalMessagePO::getCreateTime, endTime)
-                .set(LocalMessagePO::getStatus, MessageStatusEnum.PENDING)
-                .set(LocalMessagePO::getRetryCount, 0)
-                .set(LocalMessagePO::getNextRetryTime, now)
-                .set(LocalMessagePO::getUpdateTime, now);
-        return localMessageMapper.update(null, wrapper);
+        log.warn("[LOCAL-MSG] 拒绝按时间范围重置: start={} end={}", startTime, endTime);
+        throw new ServiceException(ResultCode.PARAM_ERROR,
+                "禁止按时间范围把失败消息直接改回待发送，请走受控补偿");
     }
 
     /**
@@ -509,9 +624,12 @@ public class LocalMessageService {
         }
 
         MessageStatusEnum statusEnum = resolveStatusEnum(request.getStatus());
+        ConsumeStatusEnum consumeStatus = resolveConsumeStatus(request.getConsumeStatus());
 
         LambdaQueryWrapper<LocalMessagePO> wrapper = new LambdaQueryWrapper<LocalMessagePO>()
                 .eq(Objects.nonNull(statusEnum), LocalMessagePO::getStatus, statusEnum)
+                .eq(Objects.nonNull(consumeStatus), LocalMessagePO::getConsumeStatus, consumeStatus)
+                .eq(StrUtil.isNotBlank(request.getBizType()), LocalMessagePO::getBizType, request.getBizType())
                 .like(StrUtil.isNotBlank(request.getTopic()), LocalMessagePO::getTopic, request.getTopic())
                 .eq(StrUtil.isNotBlank(request.getMessageId()), LocalMessagePO::getMessageId, request.getMessageId())
                 .eq(StrUtil.isNotBlank(request.getBusinessKey()), LocalMessagePO::getBusinessKey, request.getBusinessKey())
@@ -532,6 +650,18 @@ public class LocalMessageService {
         for (MessageStatusEnum e : MessageStatusEnum.values()) {
             if (e.getCode().equals(code)) {
                 return e;
+            }
+        }
+        return null;
+    }
+
+    public ConsumeStatusEnum resolveConsumeStatus(Integer code) {
+        if (code == null) {
+            return null;
+        }
+        for (ConsumeStatusEnum status : ConsumeStatusEnum.values()) {
+            if (status.getCode().equals(code)) {
+                return status;
             }
         }
         return null;

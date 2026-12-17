@@ -3,6 +3,7 @@ package com.kltb.accounting.core.infrastructure.messaging;
 import com.alibaba.fastjson2.JSON;
 import com.kltb.accounting.core.domain.service.AsyncPostingDomainService;
 import com.kltb.accounting.core.domain.service.RollbackDomainService;
+import com.kltb.accounting.core.infrastructure.redis.DistributedLockTemplate;
 import org.apache.rocketmq.client.consumer.listener.ConsumeConcurrentlyContext;
 import org.apache.rocketmq.client.consumer.listener.ConsumeConcurrentlyStatus;
 import org.apache.rocketmq.common.message.MessageExt;
@@ -38,6 +39,12 @@ class PostingMessageConsumerTest {
     private RollbackDomainService rollbackDomainService;
 
     @Mock
+    private LocalMessageService localMessageService;
+
+    @Mock
+    private DistributedLockTemplate distributedLockTemplate;
+
+    @Mock
     private ConsumeConcurrentlyContext consumeContext;
 
     private TransactionTemplate transactionTemplate;
@@ -59,10 +66,18 @@ class PostingMessageConsumerTest {
             }
         };
 
+        lenient().when(distributedLockTemplate.execute(anyString(), anyLong(), anyLong(), any()))
+                .thenAnswer(invocation -> {
+                    java.util.function.Supplier<?> action = invocation.getArgument(3);
+                    return action.get();
+                });
+
         consumer = new PostingMessageConsumer(
                 receiptRepository,
                 asyncPostingDomainService,
                 rollbackDomainService,
+                localMessageService,
+                distributedLockTemplate,
                 transactionTemplate
         );
     }
@@ -95,26 +110,29 @@ class PostingMessageConsumerTest {
         verify(asyncPostingDomainService).consumeAsyncPostingMessage(argThat(p ->
                 VOUCHER_NO.equals(p.getVoucherNo()) && ENTRY_ID.equals(p.getEntryId())));
         verify(asyncPostingDomainService).syncVoucherStatusIfAllPosted(VOUCHER_NO);
+        verify(localMessageService).markConsumeConfirmed(VOUCHER_NO, 1);
         verify(receiptRepository).save(eq(MESSAGE_ID), eq(VOUCHER_NO), anyString(), anyString(),
                 eq(1), eq(""), eq(""), anyString(), any(), any());
     }
 
     @Test
-    @DisplayName("重试超限 - 执行单边回滚，返回 CONSUME_SUCCESS")
-    void consume_retryLimitExceeded_executesRollback_returnsConsumeSuccess() {
+    @DisplayName("重试超限 - 终止本尝试且不冲账，失败回执")
+    void consume_retryLimitExceeded_doesNotRollback_returnsConsumeSuccess() {
         when(receiptRepository.isSuccessConsumed(anyString(), anyString())).thenReturn(false);
 
         MessageExt message = buildPostingMessage(3);
         ConsumeConcurrentlyStatus status = consumer.consume(message, consumeContext);
 
         assertThat(status).isEqualTo(ConsumeConcurrentlyStatus.CONSUME_SUCCESS);
-        verify(asyncPostingDomainService).executeRollbackOnAsyncFailure(eq(VOUCHER_NO), eq(ENTRY_ID), contains("重试超过最大次数"));
+        verify(asyncPostingDomainService, never()).executeRollbackOnAsyncFailure(any(), any(), any());
         verify(asyncPostingDomainService, never()).consumeAsyncPostingMessage(any());
+        verify(receiptRepository).save(eq(MESSAGE_ID), eq(VOUCHER_NO), anyString(), anyString(),
+                eq(2), eq("RETRY_EXHAUSTED"), contains("重试超过最大次数"), anyString(), any(), any());
     }
 
     @Test
-    @DisplayName("不可重试异常 - 执行单边回滚，返回 CONSUME_SUCCESS")
-    void consume_nonRetryableException_executesRollback_returnsConsumeSuccess() {
+    @DisplayName("不可重试异常 - 终止本尝试且不冲账，失败回执")
+    void consume_nonRetryableException_doesNotRollback_returnsConsumeSuccess() {
         when(receiptRepository.isSuccessConsumed(anyString(), anyString())).thenReturn(false);
 
         RuntimeException nonRetryableEx = new RuntimeException("非法账户状态");
@@ -125,7 +143,9 @@ class PostingMessageConsumerTest {
         ConsumeConcurrentlyStatus status = consumer.consume(message, consumeContext);
 
         assertThat(status).isEqualTo(ConsumeConcurrentlyStatus.CONSUME_SUCCESS);
-        verify(asyncPostingDomainService).executeRollbackOnAsyncFailure(eq(VOUCHER_NO), eq(ENTRY_ID), eq("非法账户状态"));
+        verify(asyncPostingDomainService, never()).executeRollbackOnAsyncFailure(any(), any(), any());
+        verify(receiptRepository).save(eq(MESSAGE_ID), eq(VOUCHER_NO), anyString(), anyString(),
+                eq(2), eq("TERMINAL"), eq("非法账户状态"), anyString(), any(), any());
     }
 
     @Test

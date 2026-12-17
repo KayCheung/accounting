@@ -182,7 +182,7 @@ class PostingDomainServiceTest {
         assertThat(subDetail.getTenantId()).isEqualTo(voucher.getTenantId());
 
         assertThat(entry.getStatus()).isEqualTo(VoucherEntryStatusEnum.POSTED);
-        verify(accountingVoucherRepository).updateEntryById(entry);
+        verify(accountingVoucherRepository).markEntryPosted(entry);
     }
 
     @Test

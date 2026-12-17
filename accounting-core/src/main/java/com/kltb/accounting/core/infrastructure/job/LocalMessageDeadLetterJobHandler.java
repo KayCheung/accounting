@@ -1,6 +1,7 @@
 package com.kltb.accounting.core.infrastructure.job;
 
 import cn.hutool.core.util.StrUtil;
+import com.kltb.accounting.core.domain.enums.ConsumeStatusEnum;
 import com.kltb.accounting.core.infrastructure.messaging.LocalMessageService;
 import com.kltb.accounting.core.infrastructure.messaging.RocketMqProducerTemplate;
 import com.kltb.accounting.core.infrastructure.persistence.entity.LocalMessagePO;
@@ -81,6 +82,14 @@ public class LocalMessageDeadLetterJobHandler extends AbstractXxlJobHandler {
 
     private void processSingleDeadLetter(LocalMessagePO message, int maxRetry) {
         if (message == null || message.getId() == null) {
+            return;
+        }
+
+        if (message.getConsumeStatus() != null
+                && message.getConsumeStatus() != ConsumeStatusEnum.PENDING
+                && message.getConsumeStatus() != ConsumeStatusEnum.UNKNOWN) {
+            log.warn("[{}] 消费已终态，跳过死信重发: messageId={} consumeStatus={}",
+                    jobName(), message.getMessageId(), message.getConsumeStatus());
             return;
         }
 

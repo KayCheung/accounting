@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.kltb.accounting.api.constant.ResultCode;
+import com.kltb.accounting.core.domain.enums.VoucherStatusEnum;
 import com.kltb.accounting.core.infrastructure.persistence.entity.AccountingVoucherAttachmentPO;
 import com.kltb.accounting.core.infrastructure.persistence.entity.AccountingVoucherAuxiliaryPO;
 import com.kltb.accounting.core.infrastructure.persistence.entity.AccountingVoucherEntryPO;
@@ -200,6 +201,36 @@ public class AccountingVoucherRepository {
     }
 
     /**
+     * 仅当分录还未过账时，把它更新为已过账。
+     */
+    public void markEntryPosted(AccountingVoucherEntryPO entry) {
+        if (entry == null || StrUtil.isBlank(entry.getEntryId())) {
+            throw new AccountException(ResultCode.PARAM_ERROR, "待过账分录号不能为空");
+        }
+        java.time.LocalDateTime now = java.time.LocalDateTime.now();
+        int affected = entryMapper.update(
+                null,
+                new LambdaUpdateWrapper<AccountingVoucherEntryPO>()
+                        .eq(AccountingVoucherEntryPO::getEntryId, entry.getEntryId())
+                        .and(condition -> condition.isNull(AccountingVoucherEntryPO::getStatus)
+                                .or()
+                                .in(AccountingVoucherEntryPO::getStatus,
+                                        com.kltb.accounting.core.domain.enums.VoucherEntryStatusEnum.PENDING,
+                                        com.kltb.accounting.core.domain.enums.VoucherEntryStatusEnum.FAILED))
+                        .set(AccountingVoucherEntryPO::getStatus,
+                                com.kltb.accounting.core.domain.enums.VoucherEntryStatusEnum.POSTED)
+                        .set(AccountingVoucherEntryPO::getBalanceUpdateTime, now)
+                        .setSql("version = version + 1")
+        );
+        if (affected == 0) {
+            throw new AccountException(ResultCode.OPTIMISTIC_LOCK_FAILED,
+                    "分录状态已变化，拒绝重复过账: entryId=" + entry.getEntryId());
+        }
+        entry.setStatus(com.kltb.accounting.core.domain.enums.VoucherEntryStatusEnum.POSTED);
+        entry.setBalanceUpdateTime(now);
+    }
+
+    /**
      * 按分录ID查询辅助核算项
      *
      * @param entryId 分录流水号
@@ -278,6 +309,23 @@ public class AccountingVoucherRepository {
     }
 
     /**
+     * 仅当凭证仍为未过账或过账失败时，抢占为过账中。
+     *
+     * @return 受影响行数，0 表示状态已变化
+     */
+    public int claimForPosting(String voucherNo) {
+        if (StrUtil.isBlank(voucherNo)) {
+            return 0;
+        }
+        return voucherMapper.update(null, new LambdaUpdateWrapper<AccountingVoucherPO>()
+                .eq(AccountingVoucherPO::getVoucherNo, voucherNo)
+                .eq(AccountingVoucherPO::getIsDelete, 0)
+                .in(AccountingVoucherPO::getStatus, VoucherStatusEnum.PENDING, VoucherStatusEnum.FAILED)
+                .set(AccountingVoucherPO::getStatus, VoucherStatusEnum.POSTING)
+                .setSql("version = version + 1"));
+    }
+
+    /**
      * 按凭证号更新凭证状态
      */
     public int updateStatusByVoucherNo(String voucherNo, Integer status) {
@@ -323,8 +371,17 @@ public class AccountingVoucherRepository {
     public List<AccountingVoucherPO> selectByStatusAndDateRange(
         Integer status, LocalDate startDate, LocalDate endDate,
         String businessCode, int limit) {
+        return selectByStatusAndDateRange(status, startDate, endDate, businessCode, null, limit);
+    }
+
+    /**
+     * 按状态、日期和入账类型查询。postingType 为空时不按入账类型过滤。
+     */
+    public List<AccountingVoucherPO> selectByStatusAndDateRange(
+        Integer status, LocalDate startDate, LocalDate endDate,
+        String businessCode, Integer postingType, int limit) {
         List<AccountingVoucherPO> result = voucherMapper.selectByStatusAndDateRange(
-            status, startDate, endDate, businessCode, limit);
+            status, startDate, endDate, businessCode, postingType, limit);
         return result != null ? result : Collections.emptyList();
     }
 

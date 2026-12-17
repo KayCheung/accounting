@@ -228,7 +228,13 @@ public class BufferPostingEngineDomainService {
         String lockKey = buildLockKey(detail.getAccountNo());
 
         distributedLockTemplate.execute(lockKey, 3, 30, () -> {
-            executePostingWithLockUpgrade(detail);
+            BufferPostingDetailPO latest = bufferPostingDetailRepository.selectById(detail.getId());
+            if (latest == null || latest.getStatus() != BufferStatusEnum.PENDING) {
+                log.info("[BUFFER-POSTING] 锁内复核后跳过非待入账明细: detailId={}",
+                        detail.getId());
+                return null;
+            }
+            executePostingWithLockUpgrade(latest);
             return null;
         });
     }
@@ -481,14 +487,13 @@ public class BufferPostingEngineDomainService {
 
         transactionTemplate.execute(status -> {
             try {
-                // 1. 查询主账户和子账户
-                AccountPO account = accountRepository.selectByAccountNo(accountNo);
+                // 1. 查询主账户和子账户，并在事务内对基表加行锁
+                AccountPO account = getAccount(accountNo, true);
                 if (account == null) {
                     throw new AccountException(ResultCode.ACCOUNT_NOT_FOUND,
                             "主账户不存在: accountNo=" + accountNo);
                 }
-                SubAccountPO subAccount = subAccountRepository.selectByAccountNoAndType(
-                        accountNo, BalanceTypeEnum.AVAILABLE.getCode());
+                SubAccountPO subAccount = getSubAccount(accountNo, true);
                 if (subAccount == null) {
                     throw new AccountException(ResultCode.ACCOUNT_NOT_FOUND,
                             "子账户不存在: accountNo=" + accountNo);

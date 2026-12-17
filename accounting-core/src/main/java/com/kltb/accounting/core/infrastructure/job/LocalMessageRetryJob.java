@@ -17,11 +17,11 @@ import java.util.List;
  * 本地消息补偿扫描任务（XXL-JOB）
  *
  * <p>职责：扫描 t_local_message 中待发送消息，执行补偿发送与重试控制。
- * 支持通过 XXL-JOB 参数动态指定重试模式（默认 PENDING 待发送；支持参数 retryFailed=true 重放已失败消息）。
+ * 只补偿待发送且消费状态为待确认或存量未知的消息。retryFailed 和 mode=all 不再重放失败行。
  *
  * <p>补偿策略：
  * <ul>
- *   <li>扫描条件：status=1 且 next_retry_time &lt;= NOW()</li>
+ *   <li>扫描条件：status=待发送、consume_status 为待确认或未知，且 next_retry_time &lt;= NOW()</li>
  *   <li>单批上限：100 条（可通过参数 limit=XX 动态覆盖）</li>
  *   <li>重试退避：第 1 次 10s / 第 2 次 30s / 第 3 次 60s / 第 4 次 120s / 第 5 次及以上 300s</li>
  *   <li>超限失败：status=3，并输出 ERROR 告警日志</li>
@@ -48,16 +48,10 @@ public class LocalMessageRetryJob extends AbstractXxlJobHandler {
         String param = ctx().param;
         int batchLimit = parseBatchLimit(param);
 
-        if (isRetryFailedOnly(param)) {
-            log.info("[{}] 触发定向重试失败消息模式: param={}", jobName(), param);
-            retryFailedMessages(ctx().shardIndex, ctx().shardTotal, batchLimit);
-        } else if (isRetryAll(param)) {
-            log.info("[{}] 触发全量（待发送+失败）重试模式: param={}", jobName(), param);
-            retryPendingMessages(ctx().shardIndex, ctx().shardTotal, batchLimit);
-            retryFailedMessages(ctx().shardIndex, ctx().shardTotal, batchLimit);
-        } else {
-            retryPendingMessages(ctx().shardIndex, ctx().shardTotal, batchLimit);
+        if (isRetryFailedOnly(param) || isRetryAll(param)) {
+            log.error("[{}] 已禁用失败消息直接重放，本次只扫描待发送且消费未终态的消息: param={}", jobName(), param);
         }
+        retryPendingMessages(ctx().shardIndex, ctx().shardTotal, batchLimit);
     }
 
     /**
@@ -94,14 +88,7 @@ public class LocalMessageRetryJob extends AbstractXxlJobHandler {
      * @param limit 批次上限
      */
     void retryFailedMessages(int shardIndex, int shardTotal, int limit) {
-        LocalDateTime createdAfter = now().minusDays(7);
-        LocalDateTime updatedBefore = now().minusSeconds(10);
-        List<LocalMessagePO> failedList = localMessageService.queryFailedByShard(
-                limit, shardIndex, shardTotal, 10, updatedBefore, createdAfter);
-
-        for (LocalMessagePO message : failedList) {
-            processSingleFailedMessage(message);
-        }
+        log.error("[{}] 已禁用失败消息直接重放: shard={}/{} limit={}", jobName(), shardIndex, shardTotal, limit);
     }
 
     private void processSingleMessage(LocalMessagePO message) {
@@ -132,40 +119,6 @@ public class LocalMessageRetryJob extends AbstractXxlJobHandler {
         }
 
         handleSendFailed(message);
-    }
-
-    private void processSingleFailedMessage(LocalMessagePO message) {
-        if (message == null || message.getId() == null) {
-            return;
-        }
-
-        boolean claimed = localMessageService.claimForDeadLetter(message.getId(), message.getRetryCount(), 30L);
-        if (!claimed) {
-            return;
-        }
-
-        try {
-            SendResult sendResult = rocketMqProducerTemplate.send(
-                    message.getTopic(),
-                    message.getTag(),
-                    message.getMessageId(),
-                    toBody(message.getPayload())
-            );
-            if (sendResult != null) {
-                localMessageService.markSent(message.getMessageId());
-                ctx().success();
-                log.info("[OUTBOX] 失败消息重试发送成功 messageId={}", message.getMessageId());
-                return;
-            }
-        } catch (Exception e) {
-            log.error("[OUTBOX] 失败消息重试发送异常 messageId={} error={}",
-                    message.getMessageId(), e.getMessage(), e);
-        }
-
-        int nextRetry = (message.getRetryCount() == null ? 0 : message.getRetryCount()) + 1;
-        String reason = "param retry failed, retryCount=" + nextRetry;
-        localMessageService.recordDeadLetterFailure(message.getMessageId(), nextRetry, reason);
-        ctx().fail(reason);
     }
 
     private void handleSendFailed(LocalMessagePO message) {

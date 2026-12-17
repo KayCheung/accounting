@@ -20,6 +20,7 @@ import com.kltb.accounting.core.infrastructure.persistence.entity.LocalMessagePO
 import com.kltb.accounting.core.infrastructure.persistence.entity.TransactionPO;
 import com.kltb.accounting.core.infrastructure.persistence.repository.AccountingVoucherRepository;
 import com.kltb.accounting.core.infrastructure.persistence.repository.AccountRepository;
+import com.kltb.accounting.core.infrastructure.config.MessagingFeatureProperties;
 import com.kltb.accounting.core.infrastructure.persistence.repository.TransactionRepository;
 import com.kltb.accounting.core.infrastructure.redis.DistributedLockTemplate;
 import com.kltb.accounting.core.infrastructure.redis.RedisKeyConstants;
@@ -53,47 +54,35 @@ public class PostingApplicationService {
     private final RollbackDomainService rollbackDomainService;
     private final AccountingVoucherRepository accountingVoucherRepository;
     private final AccountRepository accountRepository;
+    private final com.kltb.accounting.core.infrastructure.persistence.repository.AccountDetailRepository accountDetailRepository;
+    private final MessagingFeatureProperties messagingFeatureProperties;
     private final TransactionRepository transactionRepository;
     private final TransactionTemplate transactionTemplate;
     private final DistributedLockTemplate distributedLockTemplate;
     private final PostingAssembler assembler;
 
-    private static final int MAX_RETRY = 3;
-    private static final long[] RETRY_DELAYS = {10_000, 30_000, 60_000}; // 10s, 30s, 60s
-
     /**
-     * 执行过账（含重试机制）
-     * <p>
-     * P1-3 修复：重试期间不标记 FAILED，只在最终失败时才调用 markTransactionFailed
+     * 执行过账。请求线程只做一次，不再睡眠重试。
+     * 可重试异常直接抛出。已有过账分录时不把整笔记成失败。
      */
     public PostingExecuteResponse executePosting(PostingExecuteRequest request) {
-        int retryCount = 0;
-        while (true) {
-            try {
-                return doExecutePosting(request);
-            } catch (Exception e) {
-                // 先查询凭证获取 txnNo / traceNo（重试前就resolve，避免重复查询）
-                AccountingVoucherPO voucher = accountingVoucherRepository.selectByVoucherNoSimple(request.getVoucherNo());
-                String txnNo = Optional.ofNullable(voucher).map(AccountingVoucherPO::getTxnNo).orElse(null);
-                String traceNo = Optional.ofNullable(voucher).map(AccountingVoucherPO::getTraceNo).orElse(null);
-
-                if (retryCount >= MAX_RETRY || !rollbackDomainService.isRetryable(e)) {
-                    // 最终失败：标记 FAILED 状态
-                    rollbackDomainService.markTransactionFailed(
-                        txnNo, request.getVoucherNo(), traceNo, e.getMessage());
-                    throw e;
-                }
-                // 可重试异常：不标记 FAILED，等待后重试
-                try {
-                    Thread.sleep(RETRY_DELAYS[retryCount]);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    throw new AccountException(ResultCode.SYSTEM_ERROR, "重试被中断", ie);
-                }
-                retryCount++;
-                log.warn("过账执行重试: attempt={}/{} voucherNo={}",
-                    retryCount, MAX_RETRY, request.getVoucherNo());
+        try {
+            return doExecutePosting(request);
+        } catch (Exception e) {
+            AccountingVoucherPO voucher = accountingVoucherRepository.selectByVoucherNoSimple(request.getVoucherNo());
+            String txnNo = Optional.ofNullable(voucher).map(AccountingVoucherPO::getTxnNo).orElse(null);
+            String traceNo = Optional.ofNullable(voucher).map(AccountingVoucherPO::getTraceNo).orElse(null);
+            if (rollbackDomainService.isRetryable(e)) {
+                throw e;
             }
+            if (hasPostedNonBufferEntry(request.getVoucherNo())) {
+                log.error("[POSTING] 凭证已有过账分录，不标记整笔失败、不冲账: voucherNo={}",
+                        request.getVoucherNo(), e);
+                throw e;
+            }
+            rollbackDomainService.markTransactionFailed(
+                    txnNo, request.getVoucherNo(), traceNo, e.getMessage());
+            throw e;
         }
     }
 
@@ -102,67 +91,73 @@ public class PostingApplicationService {
      */
     private PostingExecuteResponse doExecutePosting(PostingExecuteRequest request) {
         String voucherNo = request.getVoucherNo();
-
-        // 1. 查询凭证
-        AccountingVoucherPO voucher = accountingVoucherRepository.selectByVoucherNoSimple(voucherNo);
-        if (voucher == null) {
-            throw new ServiceException(ResultCode.VOUCHER_NOT_FOUND, "凭证不存在: " + voucherNo);
-        }
-        if (voucher.getStatus() != VoucherStatusEnum.PENDING && voucher.getStatus() != VoucherStatusEnum.FAILED) {
-            throw new ServiceException(ResultCode.VOUCHER_STATUS_ILLEGAL,
-                "凭证状态非法，仅允许未过账或过账失败凭证执行过账: " + voucherNo
-                    + ", 当前状态=" + (voucher.getStatus() != null ? voucher.getStatus().getDesc() : "null"));
-        }
-
-        // 2. 查询所有非缓冲分录
-        List<AccountingVoucherEntryPO> allEntries = accountingVoucherRepository
-            .selectEntriesByVoucherNo(voucherNo)
-            .stream()
-            .filter(e -> e.getBuffered() == null || e.getBuffered() != 1)
-            .collect(Collectors.toList());
-
-        // 3. 账户状态检查：收集所有非缓冲分录涉及的账户并严格校验
-        for (AccountingVoucherEntryPO entry : allEntries) {
-            if (StrUtil.isBlank(entry.getAccountNo())) {
-                throw new AccountException(ResultCode.PARAM_ERROR,
-                    "凭证分录未关联有效分户账号，禁止执行过账: voucherNo=" + voucherNo + ", entryId=" + entry.getEntryId());
-            }
-        }
-
-        List<String> accountNos = allEntries.stream()
-            .map(AccountingVoucherEntryPO::getAccountNo)
-            .distinct()
-            .sorted()
-            .collect(Collectors.toList());
-
-        // 批量一次性查询所有分户账户，避免在循环中逐个查询产生 N+1 次数据库开销
-        List<AccountPO> accounts = accountRepository.selectByAccountNos(accountNos);
-        Map<String, AccountPO> accountMap = accounts.stream()
-            .collect(Collectors.toMap(AccountPO::getAccountNo, a -> a, (k1, k2) -> k1));
-
-        for (String accountNo : accountNos) {
-            AccountPO account = accountMap.get(accountNo);
-            AccountValidator.validateExists(account, accountNo);
-            AccountValidator.validatePostable(account);
-        }
-
-        // 4. 分布式锁（凭证互斥锁，防止过账与红冲并发冲突）
         String lockKey = RedisKeyConstants.Lock.Voucher.voucherMutex(voucherNo);
 
         return distributedLockTemplate.execute(lockKey, 0, 60, () -> {
             List<LocalMessagePO> pendingMessages = new ArrayList<>();
 
-            // 5. 在事务中执行过账
             PostingExecuteResponse response = transactionTemplate.execute(status -> {
-                // a. 更新凭证状态为过账中
+                AccountingVoucherPO voucher = accountingVoucherRepository.selectByVoucherNoSimple(voucherNo);
+                if (voucher == null) {
+                    throw new ServiceException(ResultCode.VOUCHER_NOT_FOUND, "凭证不存在: " + voucherNo);
+                }
+                if (voucher.getStatus() == VoucherStatusEnum.POSTED) {
+                    List<AccountingVoucherEntryPO> postedEntries = accountingVoucherRepository
+                            .selectEntriesByVoucherNo(voucherNo);
+                    TransactionPO txn = voucher.getTxnNo() != null
+                            ? transactionRepository.selectByTxnNo(voucher.getTxnNo()) : null;
+                    return assembler.toResponse(voucher, postedEntries, txn);
+                }
+                if (voucher.getStatus() != VoucherStatusEnum.PENDING
+                        && voucher.getStatus() != VoucherStatusEnum.FAILED) {
+                    throw new ServiceException(ResultCode.VOUCHER_STATUS_ILLEGAL,
+                            "凭证状态非法，仅允许未过账或过账失败凭证执行过账: " + voucherNo
+                                    + ", 当前状态=" + (voucher.getStatus() != null ? voucher.getStatus().getDesc() : "null"));
+                }
+
+                List<AccountingVoucherEntryPO> allEntries = accountingVoucherRepository
+                        .selectEntriesByVoucherNo(voucherNo)
+                        .stream()
+                        .filter(e -> e.getBuffered() == null || e.getBuffered() != 1)
+                        .collect(Collectors.toList());
+                assertEntryDetailConsistency(voucherNo, allEntries);
+
+                for (AccountingVoucherEntryPO entry : allEntries) {
+                    if (StrUtil.isBlank(entry.getAccountNo())) {
+                        throw new AccountException(ResultCode.PARAM_ERROR,
+                                "凭证分录未关联有效分户账号，禁止执行过账: voucherNo=" + voucherNo
+                                        + ", entryId=" + entry.getEntryId());
+                    }
+                }
+
+                List<String> accountNos = allEntries.stream()
+                        .map(AccountingVoucherEntryPO::getAccountNo)
+                        .distinct()
+                        .sorted()
+                        .collect(Collectors.toList());
+                List<AccountPO> accounts = accountRepository.selectByAccountNos(accountNos);
+                Map<String, AccountPO> accountMap = accounts.stream()
+                        .collect(Collectors.toMap(AccountPO::getAccountNo, a -> a, (k1, k2) -> k1));
+                for (String accountNo : accountNos) {
+                    AccountPO account = accountMap.get(accountNo);
+                    AccountValidator.validateExists(account, accountNo);
+                    AccountValidator.validatePostable(account);
+                }
+
+                if (accountingVoucherRepository.claimForPosting(voucherNo) == 0) {
+                    throw new ServiceException(ResultCode.VOUCHER_STATUS_ILLEGAL,
+                            "凭证状态已变化，拒绝重复过账: " + voucherNo);
+                }
                 voucher.setStatus(VoucherStatusEnum.POSTING);
-                accountingVoucherRepository.updateById(voucher);
 
                 // b. 分录分流
                 List<AccountingVoucherEntryPO> realTimeEntries = new ArrayList<>();
                 List<AccountingVoucherEntryPO> asyncEntries = new ArrayList<>();
 
                 for (AccountingVoucherEntryPO entry : allEntries) {
+                    if (entry.getStatus() == VoucherEntryStatusEnum.POSTED) {
+                        continue;
+                    }
                     if (entry.getUnilateral() != null && entry.getUnilateral() == 1) {
                         // 实时分录
                         realTimeEntries.add(entry);
@@ -179,10 +174,16 @@ public class PostingApplicationService {
                     postingDomainService.executeRealTimePosting(voucher, realTimeEntries);
                 }
 
-                // d. 异步过账：写入本地消息
-                for (AccountingVoucherEntryPO entry : asyncEntries) {
-                    LocalMessagePO message = asyncPostingDomainService.writeAsyncPostingMessage(entry, voucher);
-                    pendingMessages.add(message);
+                // d. 异步过账：默认逐分录消息。凭证级开关打开时整张凭证只写一条。
+                if (messagingFeatureProperties != null
+                        && messagingFeatureProperties.isVoucherMessageEnabled()
+                        && !asyncEntries.isEmpty()) {
+                    pendingMessages.add(asyncPostingDomainService.writeVoucherPostingMessage(voucher));
+                } else {
+                    for (AccountingVoucherEntryPO entry : asyncEntries) {
+                        LocalMessagePO message = asyncPostingDomainService.writeAsyncPostingMessage(entry, voucher);
+                        pendingMessages.add(message);
+                    }
                 }
 
                 // e. 状态联动
@@ -267,5 +268,34 @@ public class PostingApplicationService {
             .orElse(null);
 
         return assembler.toTransactionResponse(transaction, voucher);
+    }
+
+    private boolean hasPostedNonBufferEntry(String voucherNo) {
+        List<AccountingVoucherEntryPO> entries = accountingVoucherRepository.selectEntriesByVoucherNo(voucherNo);
+        if (entries == null) {
+            return false;
+        }
+        return entries.stream()
+                .filter(entry -> entry.getBuffered() == null || entry.getBuffered() != 1)
+                .anyMatch(entry -> entry.getStatus() == VoucherEntryStatusEnum.POSTED);
+    }
+
+    private void assertEntryDetailConsistency(String voucherNo, List<AccountingVoucherEntryPO> entries) {
+        List<com.kltb.accounting.core.infrastructure.persistence.entity.AccountDetailPO> details =
+                accountDetailRepository.selectByVoucherNo(voucherNo);
+        if (details == null) {
+            details = List.of();
+        }
+        for (AccountingVoucherEntryPO entry : entries) {
+            boolean hasDetail = details.stream().anyMatch(detail -> entry.getEntryId().equals(detail.getEntryId()));
+            if (entry.getStatus() == VoucherEntryStatusEnum.POSTED && !hasDetail) {
+                throw new ServiceException(ResultCode.DATA_NOT_FOUND,
+                        "分录已过账但缺少账户明细，禁止补记: voucherNo=" + voucherNo + ", entryId=" + entry.getEntryId());
+            }
+            if (entry.getStatus() != VoucherEntryStatusEnum.POSTED && hasDetail) {
+                throw new ServiceException(ResultCode.VOUCHER_STATUS_ILLEGAL,
+                        "分录未过账但已有账户明细，禁止重复记账: voucherNo=" + voucherNo + ", entryId=" + entry.getEntryId());
+            }
+        }
     }
 }

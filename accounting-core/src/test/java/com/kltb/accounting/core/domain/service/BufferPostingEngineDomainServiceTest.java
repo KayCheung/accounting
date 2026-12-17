@@ -129,6 +129,7 @@ class BufferPostingEngineDomainServiceTest {
 
         when(accountRepository.selectByAccountNo(accountNo)).thenReturn(account);
         when(subAccountRepository.selectByAccountNoAndType(accountNo, BalanceTypeEnum.AVAILABLE.getCode())).thenReturn(subAccount);
+        when(bufferPostingDetailRepository.selectById(100L)).thenReturn(detail);
 
         AccountingVoucherEntryPO entry = new AccountingVoucherEntryPO();
         entry.setEntryId("E001");
@@ -201,8 +202,8 @@ class BufferPostingEngineDomainServiceTest {
                 .setBalanceDirection(BalanceDirectionEnum.DEBIT)
                 .setBalance(new BigDecimal("1000.00"));
 
-        when(accountRepository.selectByAccountNo(accountNo)).thenReturn(account);
-        when(subAccountRepository.selectByAccountNoAndType(accountNo, BalanceTypeEnum.AVAILABLE.getCode())).thenReturn(subAccount);
+        when(accountRepository.selectForUpdateBatch(any())).thenReturn(List.of(account));
+        when(subAccountRepository.selectForUpdate(accountNo)).thenReturn(List.of(subAccount));
 
         bufferPostingEngineDomainService.processAccountSummary(accountNo, accountingDate, List.of(d1, d2));
 
@@ -259,6 +260,7 @@ class BufferPostingEngineDomainServiceTest {
                 .setBalance(BigDecimal.ZERO);
         when(subAccountRepository.selectByAccountNoAndType(accountNo, BalanceTypeEnum.AVAILABLE.getCode())).thenReturn(subAccount);
         when(subjectRepository.selectByCode("1003")).thenReturn(new AccountSubjectPO().setDebitCredit(SubjectBalanceDirectionEnum.CREDIT));
+        when(bufferPostingDetailRepository.selectById(6L)).thenReturn(detail);
 
         BufferPostingEngineDomainService.BatchPostingResult result =
                 bufferPostingEngineDomainService.executeSinglePosting(accountingDate, 50);
@@ -306,6 +308,7 @@ class BufferPostingEngineDomainServiceTest {
                 .setBalance(BigDecimal.ZERO);
         when(subAccountRepository.selectByAccountNoAndType(accountNo, BalanceTypeEnum.AVAILABLE.getCode())).thenReturn(subAccount);
         when(subjectRepository.selectByCode("1003")).thenReturn(new AccountSubjectPO().setDebitCredit(SubjectBalanceDirectionEnum.CREDIT));
+        when(bufferPostingDetailRepository.selectById(6L)).thenReturn(detail);
 
         BufferPostingEngineDomainService.BatchPostingResult result =
                 bufferPostingEngineDomainService.executeSinglePosting(accountingDate, 50);
@@ -352,6 +355,7 @@ class BufferPostingEngineDomainServiceTest {
                 .setBalance(BigDecimal.ZERO);
         when(subAccountRepository.selectByAccountNoAndType(accountNo, BalanceTypeEnum.AVAILABLE.getCode())).thenReturn(subAccount);
         when(subjectRepository.selectByCode("1003")).thenReturn(new AccountSubjectPO().setDebitCredit(SubjectBalanceDirectionEnum.CREDIT));
+        when(bufferPostingDetailRepository.selectById(6L)).thenReturn(detail);
 
         BufferPostingEngineDomainService.BatchPostingResult result =
                 bufferPostingEngineDomainService.executeSinglePosting(accountingDate, 50);
@@ -390,6 +394,7 @@ class BufferPostingEngineDomainServiceTest {
 
         when(accountRepository.selectByAccountNo(accountNo)).thenReturn(account);
         when(subAccountRepository.selectByAccountNoAndType(accountNo, BalanceTypeEnum.AVAILABLE.getCode())).thenReturn(subAccount);
+        when(bufferPostingDetailRepository.selectById(100L)).thenReturn(detail);
 
         AccountingVoucherEntryPO entry = new AccountingVoucherEntryPO();
         entry.setEntryId("E001");

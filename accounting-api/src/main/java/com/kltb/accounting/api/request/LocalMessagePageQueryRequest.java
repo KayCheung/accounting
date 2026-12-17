@@ -24,8 +24,14 @@ public class LocalMessagePageQueryRequest extends PageRequest {
     @Serial
     private static final long serialVersionUID = 1L;
 
-    @Schema(description = "消息状态：1-待发送, 2-已发送, 3-发送失败, 4-已确认", example = "3")
+    @Schema(description = "投递状态：1-待发送, 2-已发送, 3-发送失败, 4-已确认", example = "3")
     private Integer status;
+
+    @Schema(description = "消费状态：0-待确认, 1-已确认成功, 2-消费失败, 3-已取消, 9-存量未知", example = "0")
+    private Integer consumeStatus;
+
+    @Schema(description = "业务类型", example = "POSTING_ENTRY")
+    private String bizType;
 
     @Schema(description = "消息主题/队列名", example = "TOPIC_ASYNC_POSTING")
     private String topic;

@@ -654,16 +654,26 @@
               <div class="sub-table-title">RocketMQ 本地消息投递明细</div>
               <el-table :data="overviewData.postingSummary.asyncMessages" border size="small">
                 <el-table-column prop="messageId" label="消息ID" width="160" show-overflow-tooltip />
+                <el-table-column prop="bizType" label="业务类型" width="130" />
+                <el-table-column prop="attemptNo" label="尝试号" width="80" align="center" />
                 <el-table-column prop="topic" label="Topic" width="130" />
                 <el-table-column prop="tag" label="Tag" width="100" />
                 <el-table-column prop="retryCount" label="重试次数" width="90" align="center" />
-                <el-table-column prop="statusDesc" label="状态" width="100" align="center">
+                <el-table-column prop="statusDesc" label="投递状态" width="100" align="center">
                   <template #default="{ row }">
                     <el-tag size="small" :type="row.status === 2 ? 'success' : (row.status === 3 ? 'danger' : 'warning')">
                       {{ row.statusDesc }}
                     </el-tag>
                   </template>
                 </el-table-column>
+                <el-table-column prop="consumeStatusDesc" label="消费状态" width="110" align="center">
+                  <template #default="{ row }">
+                    <el-tag size="small" :type="consumeTagType(row.consumeStatus)">
+                      {{ row.consumeStatusDesc || '未记录' }}
+                    </el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="consumeErrorMessage" label="消费错误" min-width="160" show-overflow-tooltip />
                 <el-table-column prop="nextRetryTime" label="下次重试时间" min-width="150" />
               </el-table>
             </div>
@@ -937,6 +947,13 @@ async function openOverview(traceNo: string) {
   } finally {
     overviewLoading.value = false
   }
+}
+
+function consumeTagType(status?: number) {
+  if (status === 1) return 'success'
+  if (status === 2 || status === 3) return 'danger'
+  if (status === 9) return 'info'
+  return 'warning'
 }
 
 // 重试记账

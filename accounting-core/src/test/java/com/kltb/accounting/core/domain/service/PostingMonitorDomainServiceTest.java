@@ -43,6 +43,7 @@ class PostingMonitorDomainServiceTest {
     @Mock private TransactionMapper transactionMapper;
     @Mock private PostingEngineDomainService postingEngineDomainService;
     @Mock private PostingApplicationService postingApplicationService;
+    @Mock private RollbackDomainService rollbackDomainService;
     @Mock private TransactionTemplate transactionTemplate;
     @InjectMocks private PostingMonitorDomainService postingMonitorDomainService;
 

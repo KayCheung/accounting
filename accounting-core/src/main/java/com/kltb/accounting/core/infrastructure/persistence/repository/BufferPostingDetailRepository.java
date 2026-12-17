@@ -87,55 +87,44 @@ public class BufferPostingDetailRepository {
      * 更新为处理中
      */
     public void updateToProcessing(Long id) {
-        BufferPostingDetailPO po = new BufferPostingDetailPO();
-        po.setId(id);
-        po.setStatus(BufferStatusEnum.PROCESSING);
-        po.setStartTime(LocalDateTime.now());
-        int affected = bufferPostingDetailMapper.updateById(po);
-        if (affected == 0) {
-            throw new AccountException(ResultCode.OPTIMISTIC_LOCK_FAILED,
-                    "缓冲明细更新冲突: id=" + id);
-        }
+        BufferPostingDetailPO current = requireUpdatable(id);
+        current.setStatus(BufferStatusEnum.PROCESSING);
+        current.setStartTime(LocalDateTime.now());
+        updateWithVersion(current, "缓冲明细更新为处理中冲突: id=" + id);
     }
 
     /**
      * 更新为成功（支持首次执行记录 startTime）
      */
     public void updateToSuccess(Long id, LocalDateTime completeTime, LocalDateTime startTime) {
-        BufferPostingDetailPO po = new BufferPostingDetailPO();
-        po.setId(id);
-        po.setStatus(BufferStatusEnum.SUCCESS);
-        po.setCompleteTime(completeTime);
+        BufferPostingDetailPO current = requireUpdatable(id);
+        current.setStatus(BufferStatusEnum.SUCCESS);
+        current.setCompleteTime(completeTime);
         if (startTime != null) {
-            po.setStartTime(startTime);
+            current.setStartTime(startTime);
         }
-        int affected = bufferPostingDetailMapper.updateById(po);
-        if (affected == 0) {
-            throw new AccountException(ResultCode.OPTIMISTIC_LOCK_FAILED,
-                    "缓冲明细更新冲突: id=" + id);
-        }
+        updateWithVersion(current, "缓冲明细更新为成功冲突: id=" + id);
     }
 
     /**
      * 更新为失败（支持指定重试次数与首次执行 startTime）
      */
     public void updateToFailed(Long id, String failReason, Integer retryCount, LocalDateTime startTime) {
-        BufferPostingDetailPO po = new BufferPostingDetailPO();
-        po.setId(id);
-        po.setStatus(BufferStatusEnum.FAILED);
-        po.setFailReason(failReason);
-        po.setCompleteTime(LocalDateTime.now());
+        BufferPostingDetailPO current = requireUpdatable(id);
+        if (current.getStatus() == BufferStatusEnum.SUCCESS) {
+            throw new AccountException(ResultCode.OPTIMISTIC_LOCK_FAILED,
+                    "缓冲明细已成功，禁止改失败: id=" + id);
+        }
+        current.setStatus(BufferStatusEnum.FAILED);
+        current.setFailReason(failReason);
+        current.setCompleteTime(LocalDateTime.now());
         if (retryCount != null) {
-            po.setRetryCount(retryCount);
+            current.setRetryCount(retryCount);
         }
         if (startTime != null) {
-            po.setStartTime(startTime);
+            current.setStartTime(startTime);
         }
-        int affected = bufferPostingDetailMapper.updateById(po);
-        if (affected == 0) {
-            throw new AccountException(ResultCode.OPTIMISTIC_LOCK_FAILED,
-                    "缓冲明细更新冲突: id=" + id);
-        }
+        updateWithVersion(current, "缓冲明细更新为失败冲突: id=" + id);
     }
 
     /**
@@ -245,11 +234,29 @@ public class BufferPostingDetailRepository {
      * 重置明细状态为待处理并清空重试计数（用于人工重试或自动补偿）
      */
     public void resetForRetry(Long id) {
-        BufferPostingDetailPO po = new BufferPostingDetailPO();
-        po.setId(id);
-        po.setStatus(BufferStatusEnum.PENDING);
-        po.setRetryCount(0);
-        po.setFailReason("");
-        bufferPostingDetailMapper.updateById(po);
+        BufferPostingDetailPO current = requireUpdatable(id);
+        if (current.getStatus() == BufferStatusEnum.SUCCESS) {
+            throw new AccountException(ResultCode.OPTIMISTIC_LOCK_FAILED,
+                    "缓冲明细已成功，禁止重置重试: id=" + id);
+        }
+        current.setStatus(BufferStatusEnum.PENDING);
+        current.setRetryCount(0);
+        current.setFailReason("");
+        updateWithVersion(current, "缓冲明细重置冲突: id=" + id);
+    }
+
+    private BufferPostingDetailPO requireUpdatable(Long id) {
+        BufferPostingDetailPO current = selectById(id);
+        if (current == null) {
+            throw new AccountException(ResultCode.DATA_NOT_FOUND, "缓冲明细不存在: id=" + id);
+        }
+        return current;
+    }
+
+    private void updateWithVersion(BufferPostingDetailPO current, String conflictMessage) {
+        int affected = bufferPostingDetailMapper.updateById(current);
+        if (affected == 0) {
+            throw new AccountException(ResultCode.OPTIMISTIC_LOCK_FAILED, conflictMessage);
+        }
     }
 }

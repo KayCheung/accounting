@@ -77,8 +77,14 @@ public class JournalOverviewResponse {
         private String businessKey; // entryId
         private String topic;
         private String tag;
+        private String bizType;
+        private Integer attemptNo;
         private Integer status;
         private String statusDesc;
+        private Integer consumeStatus;
+        private String consumeStatusDesc;
+        private String consumeErrorCode;
+        private String consumeErrorMessage;
         private Integer retryCount;
         @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
         private LocalDateTime nextRetryTime;

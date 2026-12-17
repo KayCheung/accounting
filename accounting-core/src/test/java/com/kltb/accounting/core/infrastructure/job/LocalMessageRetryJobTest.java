@@ -104,23 +104,19 @@ class LocalMessageRetryJobTest {
     }
 
     @Test
-    @DisplayName("支持参数 retryFailed=true 定向重发失败死信消息")
-    void retryFailedMode_shouldScanFailedMessagesAndReplay() {
+    @DisplayName("retryFailed=true 不再重放失败消息，只扫描待发送")
+    void retryFailedMode_shouldNotReplayFailedMessages() {
         LocalDateTime fixedNow = LocalDateTime.of(2026, 3, 20, 10, 0, 0);
-        LocalMessagePO failedMessage = buildMessage(10L, "failed-msg-1", 3, 3);
-
-        when(localMessageService.queryFailedByShard(eq(50), eq(0), eq(1), eq(10), any(), any()))
-                .thenReturn(List.of(failedMessage));
-        when(localMessageService.claimForDeadLetter(10L, 3, 30L)).thenReturn(true);
-        when(rocketMqProducerTemplate.send(any(), any(), any(), any())).thenReturn(mock(SendResult.class));
+        when(localMessageService.queryPendingByShard(50, 0, 1)).thenReturn(List.of());
 
         TestableLocalMessageRetryJob job = new TestableLocalMessageRetryJob(
                 localMessageService, rocketMqProducerTemplate, fixedNow, 0, 1, "retryFailed=true,limit=50");
 
         job.execute();
 
-        verify(localMessageService).markSent("failed-msg-1");
-        verify(localMessageService, never()).queryPendingByShard(anyInt(), anyInt(), anyInt());
+        verify(localMessageService, never()).markSent(anyString());
+        verify(localMessageService, never()).queryFailedByShard(anyInt(), anyInt(), anyInt(), anyInt(), any(), any());
+        verify(localMessageService).queryPendingByShard(50, 0, 1);
     }
 
     private LocalMessagePO buildMessage(Long id, String messageId, Integer retryCount, Integer maxRetry) {
@@ -158,14 +154,10 @@ class LocalMessageRetryJobTest {
         public void execute() {
             initContext();
             int batchLimit = parseBatchLimit(testParam);
-            if (isRetryFailedOnly(testParam)) {
+            if (isRetryFailedOnly(testParam) || isRetryAll(testParam)) {
                 retryFailedMessages(testShardIndex, testShardTotal, batchLimit);
-            } else if (isRetryAll(testParam)) {
-                retryPendingMessages(testShardIndex, testShardTotal, batchLimit);
-                retryFailedMessages(testShardIndex, testShardTotal, batchLimit);
-            } else {
-                retryPendingMessages(testShardIndex, testShardTotal, batchLimit);
             }
+            retryPendingMessages(testShardIndex, testShardTotal, batchLimit);
         }
 
         @Override

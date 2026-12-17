@@ -37,6 +37,7 @@ import java.util.Collections;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -67,6 +68,12 @@ class PostingApplicationServiceTest {
     private AccountRepository accountRepository;
 
     @Mock
+    private com.kltb.accounting.core.infrastructure.persistence.repository.AccountDetailRepository accountDetailRepository;
+
+    @Mock
+    private com.kltb.accounting.core.infrastructure.config.MessagingFeatureProperties messagingFeatureProperties;
+
+    @Mock
     private TransactionTemplate transactionTemplate;
 
     @Mock
@@ -93,6 +100,8 @@ class PostingApplicationServiceTest {
                 });
 
         lenient().when(rollbackDomainService.isRetryable(any())).thenReturn(false);
+        lenient().when(accountDetailRepository.selectByVoucherNo(anyString())).thenReturn(Collections.emptyList());
+        lenient().when(accountingVoucherRepository.claimForPosting(anyString())).thenReturn(1);
     }
 
     @Test
@@ -244,7 +253,7 @@ class PostingApplicationServiceTest {
     }
 
     @Test
-    @DisplayName("executePosting: 凭证状态非法时抛出 VOUCHER_STATUS_ILLEGAL 异常")
+    @DisplayName("executePosting: 凭证已过账时幂等返回，不再抢占")
     void executePosting_voucherStatusIllegal_throwsException() {
         AccountingVoucherPO voucher = new AccountingVoucherPO();
         voucher.setVoucherNo("VOUCHER001");
@@ -255,9 +264,9 @@ class PostingApplicationServiceTest {
         PostingExecuteRequest req = new PostingExecuteRequest();
         req.setVoucherNo("VOUCHER001");
 
-        assertThatThrownBy(() -> postingApplicationService.executePosting(req))
-                .isInstanceOf(ServiceException.class)
-                .hasMessageContaining("凭证状态非法");
+        assertThatCode(() -> postingApplicationService.executePosting(req))
+                .doesNotThrowAnyException();
+        verify(accountingVoucherRepository, never()).claimForPosting(anyString());
     }
 
     @Test

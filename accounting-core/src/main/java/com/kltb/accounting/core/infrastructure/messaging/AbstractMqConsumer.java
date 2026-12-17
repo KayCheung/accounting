@@ -118,6 +118,15 @@ public abstract class AbstractMqConsumer<T> implements MessageListenerConcurrent
                     topic, messageId, consumerGroup, costMs);
             return ConsumeConcurrentlyStatus.CONSUME_SUCCESS;
 
+        } catch (TerminalConsumeException terminal) {
+            LocalDateTime processedTime = LocalDateTime.now();
+            log.error("[RocketMQ] 消费终止失败，不再重投 topic={} messageId={} errorCode={} error={}",
+                    topic, messageId, terminal.getErrorCode(), terminal.getMessage());
+            saveReceipt(messageId, businessKey, consumerGroup, topic,
+                    RECEIPT_STATUS_FAILED, terminal.getErrorCode(),
+                    TextUtil.truncateMessage(terminal.getMessage(), 255),
+                    payload, receivedTime, processedTime);
+            return ConsumeConcurrentlyStatus.CONSUME_SUCCESS;
         } catch (Exception e) {
             LocalDateTime processedTime = LocalDateTime.now();
             long costMs = System.currentTimeMillis() - startTime;

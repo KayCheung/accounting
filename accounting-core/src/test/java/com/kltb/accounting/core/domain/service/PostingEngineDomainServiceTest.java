@@ -31,7 +31,7 @@ class PostingEngineDomainServiceTest {
     void executeBatchPosting_shouldProcessAllPendingVouchers() {
         AccountingVoucherPO v1 = buildVoucher("VOU001", VoucherStatusEnum.PENDING);
         AccountingVoucherPO v2 = buildVoucher("VOU002", VoucherStatusEnum.PENDING);
-        when(accountingVoucherRepository.selectByStatusAndDateRange(eq(VoucherStatusEnum.PENDING.getCode()), any(), any(), any(), anyInt()))
+        when(accountingVoucherRepository.selectByStatusAndDateRange(eq(VoucherStatusEnum.PENDING.getCode()), any(), any(), any(), eq(2), anyInt()))
                 .thenReturn(List.of(v1, v2));
         com.kltb.accounting.api.response.PostingExecuteResponse resp1 = new com.kltb.accounting.api.response.PostingExecuteResponse();
         resp1.setVoucherNo("VOU001"); resp1.setVoucherStatus(3); resp1.setVoucherStatusDesc("POSTED");
@@ -49,7 +49,7 @@ class PostingEngineDomainServiceTest {
     void executeBatchPosting_singleFailure_shouldNotInterrupt() {
         AccountingVoucherPO v1 = buildVoucher("VOU001", VoucherStatusEnum.PENDING);
         AccountingVoucherPO v2 = buildVoucher("VOU002", VoucherStatusEnum.PENDING);
-        when(accountingVoucherRepository.selectByStatusAndDateRange(eq(VoucherStatusEnum.PENDING.getCode()), any(), any(), any(), anyInt()))
+        when(accountingVoucherRepository.selectByStatusAndDateRange(eq(VoucherStatusEnum.PENDING.getCode()), any(), any(), any(), eq(2), anyInt()))
                 .thenReturn(List.of(v1, v2));
         com.kltb.accounting.api.response.PostingExecuteResponse resp2 = new com.kltb.accounting.api.response.PostingExecuteResponse();
         resp2.setVoucherNo("VOU002"); resp2.setVoucherStatus(3); resp2.setVoucherStatusDesc("POSTED");
@@ -79,7 +79,7 @@ class PostingEngineDomainServiceTest {
     @DisplayName("查询待过账凭证: 按状态+日期范围查询")
     void selectPendingVouchers_shouldQueryByStatusAndDate() {
         AccountingVoucherPO v1 = buildVoucher("VOU001", VoucherStatusEnum.PENDING);
-        when(accountingVoucherRepository.selectByStatusAndDateRange(eq(VoucherStatusEnum.PENDING.getCode()), any(), any(), any(), anyInt()))
+        when(accountingVoucherRepository.selectByStatusAndDateRange(eq(VoucherStatusEnum.PENDING.getCode()), any(), any(), any(), eq(2), anyInt()))
                 .thenReturn(List.of(v1));
         var result = postingEngineDomainService.selectPendingVouchers(LocalDate.of(2026, 6, 24), LocalDate.of(2026, 6, 24), null, 50);
         assertThat(result).hasSize(1);

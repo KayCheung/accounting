@@ -646,8 +646,8 @@ class JournalingApplicationServiceTest {
     }
 
     @Test
-    @DisplayName("reconcileHangingJournal: 掉单流水自动对账与推进成功")
-    void reconcileHangingJournal_shouldSucceed() {
+    @DisplayName("reconcileHangingJournal: 未过账挂起流水不自动重过账、不冲账")
+    void reconcileHangingJournal_shouldNotRepostOrRollback() {
         String traceNo = "TRACE_HANG_001";
         BusinessRecordPO record = new BusinessRecordPO();
         record.setTraceNo(traceNo);
@@ -663,15 +663,12 @@ class JournalingApplicationServiceTest {
         voucher.setStatus(VoucherStatusEnum.PENDING);
         when(accountingVoucherRepository.selectByTraceNo(traceNo)).thenReturn(List.of(voucher));
 
-        PostingExecuteResponse postResp = new PostingExecuteResponse();
-        postResp.setVoucherStatus(VoucherStatusEnum.POSTED.getCode());
-        when(postingApplicationService.executePosting(any())).thenReturn(postResp);
-
         JournalOverviewResponse overview = service.reconcileHangingJournal(traceNo);
 
         assertThat(overview).isNotNull();
-        verify(postingApplicationService).executePosting(any());
-        verify(businessRecordRepository).updateStatusByTraceNo(traceNo, BusinessRecordStatusEnum.SUCCESS);
+        verify(postingApplicationService, never()).executePosting(any());
+        verify(rollbackDomainService, never()).executeFullJournalRollback(any(), any());
+        verify(businessRecordRepository, never()).updateStatusByTraceNo(eq(traceNo), eq(BusinessRecordStatusEnum.SUCCESS));
     }
 
     @Test
