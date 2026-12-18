@@ -156,6 +156,8 @@ public class TrialBalanceDomainService {
                     BigDecimal fDebit = FinancialAmountUtil.toBigDecimal(fRow.get("total_debit"));
                     BigDecimal fCredit = FinancialAmountUtil.toBigDecimal(fRow.get("total_credit"));
                     AccountSubjectPO subject = subjectRepository.selectByCode(subjectCode);
+                    boolean isBidirectional = subject != null && subject.getDebitCredit() != null
+                            && subject.getDebitCredit().isBidirectional();
                     boolean isCredit = subject != null && subject.getDebitCredit() == SubjectBalanceDirectionEnum.CREDIT;
 
                     BigDecimal adjusted;
@@ -167,7 +169,12 @@ public class TrialBalanceDomainService {
                         adjusted = currentBal.subtract(fDebit).add(fCredit);
                     }
                     if (adjusted.compareTo(BigDecimal.ZERO) < 0) {
-                        adjusted = adjusted.abs();
+                        if (isBidirectional) {
+                            adjusted = adjusted.abs();
+                        } else {
+                            log.error("[GL-RECONCILIATION-NEGATIVE] 历史回滚分户余额为负: subjectCode={}, adjusted={}, currentBal={}, fDebit={}, fCredit={}",
+                                    subjectCode, adjusted, currentBal, fDebit, fCredit);
+                        }
                     }
                     entry.setValue(adjusted);
                 }
@@ -254,6 +261,10 @@ public class TrialBalanceDomainService {
             }
         }
 
+        AccountSubjectPO subject = subjectRepository.selectByCode(subjectCode);
+        boolean isBidirectional = subject != null && subject.getDebitCredit() != null
+                && subject.getDebitCredit().isBidirectional();
+
         List<GlAccountDiffResponse.AccountItem> items = new ArrayList<>();
         Set<String> processedAccountNos = new HashSet<>();
 
@@ -268,14 +279,22 @@ public class TrialBalanceDomainService {
             if (fRow != null) {
                 BigDecimal fDebit = FinancialAmountUtil.toBigDecimal(fRow.get("total_debit"));
                 BigDecimal fCredit = FinancialAmountUtil.toBigDecimal(fRow.get("total_credit"));
-                boolean isCredit = acct.getBalanceDirection() == BalanceDirectionEnum.CREDIT;
+                // 单向科目（尤其余额清零后账户方向变为 FLAT 的损益/收入科目）必须以科目固定方向决定回滚加减符号，避免与总账侧回滚方向反转
+                boolean isCredit = (subject != null && subject.getDebitCredit() != null)
+                        ? subject.getDebitCredit() == SubjectBalanceDirectionEnum.CREDIT
+                        : acct.getBalanceDirection() == BalanceDirectionEnum.CREDIT;
                 if (isCredit) {
                     acctBal = acctBal.subtract(fCredit).add(fDebit);
                 } else {
                     acctBal = acctBal.subtract(fDebit).add(fCredit);
                 }
                 if (acctBal.compareTo(BigDecimal.ZERO) < 0) {
-                    acctBal = acctBal.abs();
+                    if (isBidirectional) {
+                        acctBal = acctBal.abs();
+                    } else {
+                        log.error("[GL-RECONCILIATION-NEGATIVE] 穿透回滚分户余额为负: accountNo={}, subjectCode={}, acctBal={}, fDebit={}, fCredit={}",
+                                no, subjectCode, acctBal, fDebit, fCredit);
+                    }
                 }
             }
 

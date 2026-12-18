@@ -788,6 +788,107 @@ class PeriodEndTransferDomainServiceTest {
         verify(eodDomainService).calculateDailyBalances(currentDate);
         verify(accountBalanceRepository).batchUpsert(List.of(laterBalance));
     }
+
+    @Test
+    @DisplayName("手动执行结转：指定历史期末日补执行时，若之后已存在同规则成功结转则拒绝回溯")
+    void executeTransfer_historicalPeriodEnd_rejectedWhenLaterTransferExists() {
+        LocalDate periodEnd = LocalDate.of(2026, 11, 30);
+        LocalDate currentDate = LocalDate.of(2026, 12, 17);
+        when(accountingDateCache.getCurrentDate()).thenReturn(currentDate);
+
+        PeriodEndTransferRulePO rule = new PeriodEndTransferRulePO();
+        rule.setRuleCode("TR_REV_INTEREST");
+        rule.setRuleName("个人贷款利息收入结转");
+        rule.setPeriodCycle(PeriodCycleEnum.MONTHLY);
+        rule.setStatus(AvailableStatusEnum.ENABLED);
+        when(ruleRepository.findByRuleCode("TR_REV_INTEREST")).thenReturn(rule);
+        when(recordRepository.existsSuccessfulTransfer(periodEnd, "TR_REV_INTEREST")).thenReturn(false);
+        when(recordRepository.existsSuccessfulTransferBetween(periodEnd, currentDate, "TR_REV_INTEREST")).thenReturn(true);
+
+        List<PeriodEndTransferDomainService.TransferRuleResult> results =
+                transferDomainService.executeTransfer(periodEnd, "TR_REV_INTEREST", null, false);
+
+        assertThat(results).hasSize(1);
+        assertThat(results.get(0).getStatus()).isEqualTo(TransferRecordStatusEnum.FAILED);
+        assertThat(results.get(0).getFailReason()).contains("禁止回溯");
+        verify(transactionTemplate, never()).execute(any());
+        verify(voucherRepository, never()).insert(any());
+    }
+
+    @Test
+    @DisplayName("手动执行结转：指定历史期末日补执行成功后，级联重算至当前会计日的已存在日余额")
+    @SuppressWarnings("unchecked")
+    void executeTransfer_historicalPeriodEnd_rollsForwardSubsequentDailyBalances() {
+        LocalDate periodEnd = LocalDate.of(2026, 11, 30);
+        LocalDate currentDate = LocalDate.of(2026, 12, 17);
+        when(accountingDateCache.getCurrentDate()).thenReturn(currentDate);
+
+        PeriodEndTransferRulePO rule = new PeriodEndTransferRulePO();
+        rule.setRuleCode("TR_REV_INTEREST");
+        rule.setRuleName("个人贷款利息收入结转");
+        rule.setTransferType(TransferTypeEnum.PROFIT_LOSS);
+        rule.setSourceSubjectCode("600101");
+        rule.setTargetSubjectCode("410301");
+        rule.setTransferDirection(TransferDirectionEnum.CREDIT_TO_DEBIT);
+        rule.setStatus(AvailableStatusEnum.ENABLED);
+        rule.setPeriodCycle(PeriodCycleEnum.MONTHLY);
+
+        when(ruleRepository.findByRuleCode("TR_REV_INTEREST")).thenReturn(rule);
+        when(recordRepository.existsSuccessfulTransfer(periodEnd, "TR_REV_INTEREST")).thenReturn(false);
+        when(recordRepository.existsSuccessfulTransferBetween(periodEnd, currentDate, "TR_REV_INTEREST")).thenReturn(false);
+
+        AccountBalancePO balance = new AccountBalancePO();
+        balance.setAccountingDate(periodEnd);
+        balance.setSubjectCode("600101");
+        balance.setAccountNo("ACT600101001");
+        balance.setCurrency("CNY");
+        balance.setBalanceDirection(BalanceDirectionEnum.CREDIT);
+        balance.setEndBalance(new BigDecimal("500.00"));
+        when(accountBalanceRepository.selectByDate(periodEnd)).thenReturn(List.of(balance));
+
+        AccountPO targetAcc = new AccountPO();
+        targetAcc.setAccountNo("INNER410301001");
+        targetAcc.setOwnerId("INNER");
+        targetAcc.setStatus(AccountStatusEnum.NORMAL);
+        when(accountRepository.selectBySubjectCode("410301")).thenReturn(List.of(targetAcc));
+
+        AccountPO srcAcc = new AccountPO();
+        srcAcc.setAccountNo("ACT600101001");
+        srcAcc.setStatus(AccountStatusEnum.NORMAL);
+        when(accountRepository.selectByAccountNo("ACT600101001")).thenReturn(srcAcc);
+
+        AccountSubjectPO targetSubject = new AccountSubjectPO();
+        targetSubject.setSubjectCode("410301");
+        targetSubject.setDebitCredit(SubjectBalanceDirectionEnum.CREDIT);
+        when(subjectRepository.selectByCode("410301")).thenReturn(targetSubject);
+
+        when(businessNoGenerator.generateTransferNo(periodEnd)).thenReturn("TRN20261130001");
+        when(businessNoGenerator.generateVoucherNo("PET", periodEnd)).thenReturn("PET20261130001");
+        when(businessNoGenerator.generateTxnNo(periodEnd)).thenReturn("TXN20261130001");
+        when(businessNoGenerator.generateEntryId()).thenReturn("ENT001", "ENT002");
+
+        when(transactionTemplate.execute(any())).thenAnswer(inv -> {
+            TransactionCallback<?> callback = inv.getArgument(0);
+            return callback.doInTransaction(null);
+        });
+        when(eodDomainService.calculateDailyBalances(periodEnd)).thenReturn(List.of(balance));
+
+        AccountBalancePO laterBalance = new AccountBalancePO();
+        laterBalance.setAccountingDate(currentDate);
+        laterBalance.setSubjectCode("600101");
+        when(accountBalanceRepository.selectByDateRange(periodEnd.plusDays(1), currentDate))
+                .thenReturn(List.of(laterBalance));
+        when(eodDomainService.calculateDailyBalances(currentDate)).thenReturn(List.of(laterBalance));
+
+        List<PeriodEndTransferDomainService.TransferRuleResult> results =
+                transferDomainService.executeTransfer(periodEnd, "TR_REV_INTEREST", null, false);
+
+        assertThat(results).hasSize(1);
+        assertThat(results.get(0).getStatus()).isEqualTo(TransferRecordStatusEnum.SUCCESS);
+        verify(accountBalanceRepository).selectByDateRange(periodEnd.plusDays(1), currentDate);
+        verify(eodDomainService).calculateDailyBalances(currentDate);
+        verify(accountBalanceRepository).batchUpsert(List.of(laterBalance));
+    }
 }
 
 

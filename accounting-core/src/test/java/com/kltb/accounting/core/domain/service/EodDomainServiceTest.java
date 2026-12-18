@@ -274,6 +274,40 @@ class EodDomainServiceTest {
     }
 
     @Test
+    @DisplayName("非活跃分录兜底循环：双向科目按实际期初方向 beginDirection 轧差，不丢失历史期初余额")
+    void calculateDailyBalances_unmappedBidirectionalEntry_preservesBeginBalance() {
+        LocalDate accountingDate = LocalDate.of(2026, 12, 10);
+
+        Map<String, Object> todayRow = new HashMap<>();
+        todayRow.put("account_no", "ACC_CLOSED_BI");
+        todayRow.put("subject_code", "2241");
+        todayRow.put("total_debit", BigDecimal.ZERO);
+        todayRow.put("total_credit", new BigDecimal("100.00"));
+        when(voucherEntryMapper.sumEntriesByAccount(accountingDate)).thenReturn(List.of(todayRow));
+        when(accountRepository.selectAllActiveAccounts()).thenReturn(List.of());
+        when(accountBalanceRepository.selectByDate(accountingDate.minusDays(1))).thenReturn(List.of());
+        when(accountBalanceRepository.selectLatestBalanceBeforeDate("ACC_CLOSED_BI", accountingDate)).thenReturn(null);
+
+        AccountSubjectPO subject = new AccountSubjectPO();
+        subject.setSubjectCode("2241");
+        subject.setDebitCredit(SubjectBalanceDirectionEnum.BOTH);
+        when(subjectRepository.selectByCode("2241")).thenReturn(subject);
+
+        Map<String, Object> histRow = new HashMap<>();
+        histRow.put("account_no", "ACC_CLOSED_BI");
+        histRow.put("total_debit", new BigDecimal("500.00"));
+        histRow.put("total_credit", new BigDecimal("200.00"));
+        when(voucherEntryMapper.sumEntriesBeforeDateGroupAccount(accountingDate)).thenReturn(List.of(histRow));
+
+        List<AccountBalancePO> balances = eodDomainService.calculateDailyBalances(accountingDate);
+
+        assertThat(balances).hasSize(1);
+        assertThat(balances.get(0).getBeginBalance()).isEqualByComparingTo("300.00");
+        assertThat(balances.get(0).getEndBalance()).isEqualByComparingTo("200.00");
+        assertThat(balances.get(0).getBalanceDirection()).isEqualTo(BalanceDirectionEnum.DEBIT);
+    }
+
+    @Test
     @DisplayName("批量保存日余额通过 TransactionTemplate 提交")
     void upsertDailyBalances_usesTransactionTemplate() {
         LocalDate date = LocalDate.of(2026, 10, 10);

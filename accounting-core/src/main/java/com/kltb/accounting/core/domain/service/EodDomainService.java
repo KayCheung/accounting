@@ -333,10 +333,10 @@ public class EodDomainService {
             BigDecimal endBalance;
             BalanceDirectionEnum endDirection = beginDirection;
             if (isBidirectional) {
-                // 双向科目：跨方向动态轧差与翻转
-                BigDecimal signedBegin = (direction == BalanceDirectionEnum.DEBIT)
+                // 双向科目：跨方向动态轧差与翻转（必须使用实际期初方向 beginDirection，不可使用科目默认 FLAT 方向）
+                BigDecimal signedBegin = (beginDirection == BalanceDirectionEnum.DEBIT)
                         ? beginBalance
-                        : (direction == BalanceDirectionEnum.CREDIT ? beginBalance.negate() : BigDecimal.ZERO);
+                        : (beginDirection == BalanceDirectionEnum.CREDIT ? beginBalance.negate() : BigDecimal.ZERO);
                 BigDecimal signedNet = signedBegin.add(debitAmount).subtract(creditAmount);
                 if (signedNet.compareTo(BigDecimal.ZERO) > 0) {
                     endBalance = signedNet;

@@ -142,6 +142,7 @@ public class PeriodEndTransferDomainService {
         }
 
         List<TransferRuleResult> catchUpResults = new ArrayList<>();
+        LocalDate rollForwardEndDate = resolveRollForwardEndDate(accountingDate);
 
         for (PeriodEndTransferRulePO rule : periodicRules) {
             LocalDate lastPeriodEnd = null;
@@ -163,9 +164,9 @@ public class PeriodEndTransferDomainService {
 
                 // 防重检查：若该历史期末之后已有同规则成功结转（如后续日期人工提前结转），
                 // 说明待结转余额已被清理，避免以历史期末日期再次补记导致重复扣减分户余额
-                if (recordRepository.existsSuccessfulTransferBetween(lastPeriodEnd, accountingDate, rule.getRuleCode())) {
+                if (recordRepository.existsSuccessfulTransferBetween(lastPeriodEnd, rollForwardEndDate, rule.getRuleCode())) {
                     log.info("[EOD-TRANSFER-CATCHUP] 历史期末之后已存在同规则成功结转，跳过历史补偿: ruleCode={}, periodEnd={}, currentDate={}",
-                            rule.getRuleCode(), lastPeriodEnd, accountingDate);
+                            rule.getRuleCode(), lastPeriodEnd, rollForwardEndDate);
                     continue;
                 }
 
@@ -179,7 +180,7 @@ public class PeriodEndTransferDomainService {
                         rule.getRuleCode(), rule.getRuleName(), rule.getPeriodCycle(), lastPeriodEnd);
 
                 // 以历史期末最后一日作为权威凭证所属期进行结转，并级联回刷至当前会计日的日余额链条
-                TransferRuleResult result = executeSingleRule(rule, lastPeriodEnd, accountingDate);
+                TransferRuleResult result = executeSingleRule(rule, lastPeriodEnd, rollForwardEndDate);
                 if (result != null) {
                     catchUpResults.add(result);
                 }
@@ -262,6 +263,7 @@ public class PeriodEndTransferDomainService {
         List<TransferRuleResult> results = new ArrayList<>();
         int successCount = 0;
         int failedCount = 0;
+        LocalDate rollForwardEndDate = resolveRollForwardEndDate(accountingDate);
 
         for (PeriodEndTransferRulePO rule : rules) {
             try {
@@ -295,11 +297,24 @@ public class PeriodEndTransferDomainService {
                     continue;
                 }
 
+                // 跨期防重：人工补执行历史周期结转时，若之后至当前会计日期间已有同规则成功结转，禁止回溯重复结转
+                if (rollForwardEndDate != null && rollForwardEndDate.isAfter(accountingDate)
+                        && cycle != null && cycle != PeriodCycleEnum.DAILY && cycle != PeriodCycleEnum.MANUAL
+                        && recordRepository.existsSuccessfulTransferBetween(accountingDate, rollForwardEndDate, rule.getRuleCode())) {
+                    String reason = "规则[" + rule.getRuleCode() + "]在会计日[" + accountingDate
+                            + "]之后至[" + rollForwardEndDate + "]期间已存在成功结转记录，禁止回溯补结转，避免重复扣减余额";
+                    log.warn("[EOD-TRANSFER-INTERVAL-REJECT] {}", reason);
+                    results.add(new TransferRuleResult(rule.getRuleCode(), rule.getRuleName(), null, null,
+                            BigDecimal.ZERO, TransferRecordStatusEnum.FAILED, reason));
+                    failedCount++;
+                    continue;
+                }
+
                 if (forceRetry) {
                     recordRepository.deleteByDateAndRule(accountingDate, rule.getRuleCode());
                 }
 
-                TransferRuleResult result = executeSingleRule(rule, accountingDate, accountingDate);
+                TransferRuleResult result = executeSingleRule(rule, accountingDate, rollForwardEndDate);
                 if (result != null) {
                     results.add(result);
                     if (result.getStatus() == TransferRecordStatusEnum.SUCCESS) {
@@ -542,6 +557,27 @@ public class PeriodEndTransferDomainService {
             log.warn("[EOD-TRANSFER] 获取当前会计日期失败: {}", e.getMessage());
             return false;
         }
+    }
+
+    /**
+     * 解析历史结转后的级联重算截止日期：取执行日期与当前全局会计日的较大值，
+     * 确保人工补结转或指定历史日自动执行后，后续已生成日余额链条一并刷新。
+     */
+    private LocalDate resolveRollForwardEndDate(LocalDate accountingDate) {
+        if (accountingDate == null) {
+            return null;
+        }
+        if (accountingDateCache != null) {
+            try {
+                LocalDate currentDate = accountingDateCache.getCurrentDate();
+                if (currentDate != null && currentDate.isAfter(accountingDate)) {
+                    return currentDate;
+                }
+            } catch (Exception e) {
+                log.warn("[EOD-TRANSFER] 获取当前会计日期失败，使用执行日期作为回刷上限: {}", e.getMessage());
+            }
+        }
+        return accountingDate;
     }
 
     /**

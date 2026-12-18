@@ -11,6 +11,7 @@ import cn.hutool.core.util.StrUtil;
 import com.kltb.accounting.core.domain.enums.BusinessRecordStatusEnum;
 import com.kltb.accounting.core.infrastructure.persistence.repository.AccountingVoucherRepository;
 import com.kltb.accounting.core.infrastructure.persistence.repository.BusinessRecordRepository;
+import com.kltb.accounting.core.infrastructure.persistence.repository.PeriodEndTransferRecordRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -35,6 +36,7 @@ public class ReversalApplicationService {
     private final ReversalAssembler reversalAssembler;
     private final AccountingVoucherRepository voucherRepository;
     private final BusinessRecordRepository businessRecordRepository;
+    private final PeriodEndTransferRecordRepository periodEndTransferRecordRepository;
 
     /**
      * 执行凭证红冲
@@ -56,6 +58,13 @@ public class ReversalApplicationService {
             }
         } catch (Exception e) {
             log.warn("[REVERSAL] 联动更新业务流水状态异常(非阻断): origVoucherNo={} error={}", request.getOrigVoucherNo(), e.getMessage());
+        }
+
+        // 若原凭证关联了期末结转记录，同步失效结转记录，允许红冲后重新执行该期间结转
+        try {
+            periodEndTransferRecordRepository.markReversedByVoucherNo(request.getOrigVoucherNo());
+        } catch (Exception e) {
+            log.warn("[REVERSAL] 联动更新期末结转记录状态异常(非阻断): origVoucherNo={} error={}", request.getOrigVoucherNo(), e.getMessage());
         }
 
         // 通过 Assembler 转换响应（tradeType 已从 ReversalResult 获取，无需额外查询）
