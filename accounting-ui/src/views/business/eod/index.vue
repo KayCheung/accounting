@@ -348,15 +348,15 @@
             </template>
           </el-table-column>
 
-          <el-table-column prop="glEndBalance" label="科目日末总账 (GL)" min-width="150" align="right">
+          <el-table-column prop="glTotal" label="科目日末总账 (GL)" min-width="150" align="right">
             <template #default="{ row }">
-              <AmountDisplay :value="row.glEndBalance" align="right" />
+              <AmountDisplay :value="row.glTotal" align="right" />
             </template>
           </el-table-column>
 
-          <el-table-column prop="accountBalance" label="分户实时余额 (Account)" min-width="150" align="right">
+          <el-table-column prop="accountTotal" label="分户实时余额 (Account)" min-width="150" align="right">
             <template #default="{ row }">
-              <AmountDisplay :value="row.accountBalance" align="right" />
+              <AmountDisplay :value="row.accountTotal" align="right" />
             </template>
           </el-table-column>
 
@@ -682,11 +682,11 @@
         <div class="drawer-header-summary">
           <div class="summary-item">
             <span class="label">科目总账余额：</span>
-            <span class="val mono"><AmountDisplay :value="selectedSubject?.glEndBalance || 0" /></span>
+            <span class="val mono"><AmountDisplay :value="selectedSubject?.glTotal || 0" /></span>
           </div>
           <div class="summary-item">
             <span class="label">分户合计余额：</span>
-            <span class="val mono"><AmountDisplay :value="selectedSubject?.accountBalance || 0" /></span>
+            <span class="val mono"><AmountDisplay :value="selectedSubject?.accountTotal || 0" /></span>
           </div>
           <div class="summary-item">
             <span class="label">当前总分差额：</span>
@@ -863,7 +863,7 @@ import {
   type SubjectDetail,
   type GlReconciliationResponse,
   type GlDiffDetail,
-  type GlAccountDiffResponse,
+  type GlAccountDiffItem,
   type GlRepairResponse
 } from '@/api/eod'
 
@@ -888,7 +888,7 @@ const eodExecuteResult = ref<EodExecuteResponse | null>(null)
 
 // 分户穿透与修复
 const selectedSubject = ref<GlDiffDetail | null>(null)
-const accountDiffList = ref<GlAccountDiffResponse[]>([])
+const accountDiffList = ref<GlAccountDiffItem[]>([])
 const accountDrawerVisible = ref<boolean>(false)
 const repairResultDialogVisible = ref<boolean>(false)
 const repairResult = ref<GlRepairResponse | null>(null)
@@ -1181,7 +1181,7 @@ async function openAccountDrawer(subject: GlDiffDetail) {
   try {
     const queryDate = currentAccountingDate.value || eodStatus.value?.accountingDate || ''
     const res = await getGlAccountDiffs(queryDate, subject.subjectCode)
-    accountDiffList.value = res || []
+    accountDiffList.value = res?.accounts || []
   } catch (error) {
     // 拦截器已处理
   } finally {

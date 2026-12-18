@@ -280,6 +280,9 @@ public class TrialBalanceDomainService {
             }
 
             BigDecimal diff = glEnd.subtract(acctBal).abs();
+            String statusDesc = diff.compareTo(BALANCE_THRESHOLD) > 0
+                    ? "总账与分户余额不一致"
+                    : (acct.getStatus() != null ? acct.getStatus().getDesc() : "正常");
 
             items.add(GlAccountDiffResponse.AccountItem.builder()
                     .accountNo(no)
@@ -287,7 +290,7 @@ public class TrialBalanceDomainService {
                     .glEndBalance(glEnd)
                     .accountBalance(acctBal)
                     .diff(diff)
-                    .statusDesc(acct.getStatus() != null ? acct.getStatus().getDesc() : "正常")
+                    .statusDesc(statusDesc)
                     .latestVoucherDate(bal != null && bal.getAccountingDate() != null ? bal.getAccountingDate().toString() : null)
                     .build());
         }

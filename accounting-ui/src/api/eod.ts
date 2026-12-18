@@ -98,8 +98,8 @@ export interface GlDiffDetail {
   subjectName: string
   accountType?: number
   accountTypeDesc?: string
-  glEndBalance: number
-  accountBalance: number
+  glTotal: number
+  accountTotal: number
   diff: number
   accountCount: number
   reasonDesc?: string
@@ -121,7 +121,7 @@ export interface GlReconciliationResponse {
 /**
  * 账户级总分核对差异明细
  */
-export interface GlAccountDiffResponse {
+export interface GlAccountDiffItem {
   accountNo: string
   accountName: string
   glEndBalance: number
@@ -129,6 +129,12 @@ export interface GlAccountDiffResponse {
   diff: number
   latestVoucherDate?: string | null
   statusDesc: string
+}
+
+export interface GlAccountDiffResponse {
+  subjectCode: string
+  subjectName: string
+  accounts: GlAccountDiffItem[]
 }
 
 /**
@@ -252,8 +258,8 @@ export function getGlReconciliation(accountingDate: string): Promise<GlReconcili
 /**
  * 查询账户级总分核对差异明细（二级穿透）
  */
-export function getGlAccountDiffs(accountingDate: string, subjectCode?: string): Promise<GlAccountDiffResponse[]> {
-  return request.get<GlAccountDiffResponse[]>('/eod/gl-reconciliation/accounts', { accountingDate, subjectCode })
+export function getGlAccountDiffs(accountingDate: string, subjectCode?: string): Promise<GlAccountDiffResponse> {
+  return request.get<GlAccountDiffResponse>('/eod/gl-reconciliation/accounts', { accountingDate, subjectCode })
 }
 
 /**

@@ -5,6 +5,7 @@ import com.kltb.accounting.api.constant.ResultCode;
 import com.kltb.accounting.core.domain.enums.BalanceDirectionEnum;
 import com.kltb.accounting.core.domain.enums.DebitCreditEnum;
 import com.kltb.accounting.core.domain.enums.SnapshotTypeEnum;
+import com.kltb.accounting.core.domain.enums.SubjectBalanceDirectionEnum;
 import com.kltb.accounting.core.infrastructure.persistence.entity.AccountBalancePO;
 import com.kltb.accounting.core.infrastructure.persistence.entity.AccountBalanceSnapshotPO;
 import com.kltb.accounting.core.infrastructure.persistence.entity.AccountSubjectPO;
@@ -139,18 +140,17 @@ public class EodDomainService {
             boolean isOffBalance = subject != null && subject.getDebitCredit() != null && subject.getDebitCredit().isOffBalance();
 
             BalanceDirectionEnum direction = account.getBalanceDirection();
-            if (direction == null) {
-                if (subject != null && subject.getDebitCredit() != null) {
-                    if (isBidirectional || isOffBalance) {
-                        direction = BalanceDirectionEnum.FLAT;
-                    } else if (subject.getDebitCredit() == com.kltb.accounting.core.domain.enums.SubjectBalanceDirectionEnum.CREDIT) {
-                        direction = BalanceDirectionEnum.CREDIT;
-                    } else {
-                        direction = BalanceDirectionEnum.DEBIT;
-                    }
+            if (subject != null && subject.getDebitCredit() != null) {
+                // 单向科目的余额方向由科目属性决定，不能取账户可变方向（余额清零后账户方向可能变为 FLAT，会导致借贷公式反转）
+                if (isBidirectional || isOffBalance) {
+                    direction = BalanceDirectionEnum.FLAT;
+                } else if (subject.getDebitCredit() == SubjectBalanceDirectionEnum.CREDIT) {
+                    direction = BalanceDirectionEnum.CREDIT;
                 } else {
                     direction = BalanceDirectionEnum.DEBIT;
                 }
+            } else if (direction == null) {
+                direction = BalanceDirectionEnum.DEBIT;
             }
 
             // 优先依据历史凭证累计发生额核定权威期初余额（彻底解决 MQ 延迟落账或历史跳日导致结转期初失真）
@@ -176,14 +176,14 @@ public class EodDomainService {
                     }
                 } else if (isOffBalance || direction == BalanceDirectionEnum.DEBIT) {
                     beginBalance = initBal.add(histDebit).subtract(histCredit);
-                    if (beginBalance.compareTo(BigDecimal.ZERO) < 0) {
-                        beginBalance = BigDecimal.ZERO;
-                    }
                 } else {
                     beginBalance = initBal.add(histCredit).subtract(histDebit);
-                    if (beginBalance.compareTo(BigDecimal.ZERO) < 0) {
-                        beginBalance = BigDecimal.ZERO;
-                    }
+                }
+                if (beginBalance.compareTo(BigDecimal.ZERO) < 0) {
+                    log.error("[EOD-BALANCE-NEGATIVE] accountNo={}, subjectCode={}, beginBalance={}, histDebit={}, histCredit={}, openingBalance={}",
+                            accountNo, subjectCode, beginBalance, histDebit, histCredit, initBal);
+                    throw new AccountException(ResultCode.DAILY_BALANCE_NEGATIVE,
+                            "日余额计算期初出现负值: accountNo=" + accountNo + ", subjectCode=" + subjectCode);
                 }
 
                 if (previousBalance != null && previousBalance.getEndBalance().compareTo(beginBalance) != 0) {
@@ -192,7 +192,9 @@ public class EodDomainService {
                 }
             } else if (previousBalance != null) {
                 beginBalance = previousBalance.getEndBalance();
-                beginDirection = previousBalance.getBalanceDirection() != null ? previousBalance.getBalanceDirection() : direction;
+                beginDirection = isBidirectional
+                        ? (previousBalance.getBalanceDirection() != null ? previousBalance.getBalanceDirection() : direction)
+                        : direction;
             } else {
                 beginBalance = account.getOpeningBalance() != null ? account.getOpeningBalance() : BigDecimal.ZERO;
                 beginDirection = direction;
@@ -306,18 +308,20 @@ public class EodDomainService {
                     }
                 } else if (isOffBalance || direction == BalanceDirectionEnum.DEBIT) {
                     beginBalance = histDebit.subtract(histCredit);
-                    if (beginBalance.compareTo(BigDecimal.ZERO) < 0) {
-                        beginBalance = BigDecimal.ZERO;
-                    }
                 } else {
                     beginBalance = histCredit.subtract(histDebit);
-                    if (beginBalance.compareTo(BigDecimal.ZERO) < 0) {
-                        beginBalance = BigDecimal.ZERO;
-                    }
+                }
+                if (beginBalance.compareTo(BigDecimal.ZERO) < 0) {
+                    log.error("[EOD-BALANCE-NEGATIVE] accountNo={}, subjectCode={}, beginBalance={}, histDebit={}, histCredit={}",
+                            key, subjectCode, beginBalance, histDebit, histCredit);
+                    throw new AccountException(ResultCode.DAILY_BALANCE_NEGATIVE,
+                            "日余额计算期初出现负值: subjectCode=" + subjectCode);
                 }
             } else if (previousDay != null) {
                 beginBalance = previousDay.getEndBalance();
-                beginDirection = previousDay.getBalanceDirection() != null ? previousDay.getBalanceDirection() : direction;
+                beginDirection = isBidirectional
+                        ? (previousDay.getBalanceDirection() != null ? previousDay.getBalanceDirection() : direction)
+                        : direction;
             } else {
                 beginBalance = BigDecimal.ZERO;
                 beginDirection = direction;

@@ -4,9 +4,12 @@ import com.kltb.accounting.api.constant.Constants;
 import com.kltb.accounting.core.domain.enums.AccountStatusEnum;
 import com.kltb.accounting.core.domain.enums.BalanceDirectionEnum;
 import com.kltb.accounting.core.domain.enums.SnapshotTypeEnum;
+import com.kltb.accounting.core.domain.enums.SubjectBalanceDirectionEnum;
+import com.kltb.accounting.core.shared.exception.AccountException;
 import com.kltb.accounting.core.infrastructure.persistence.entity.AccountBalancePO;
 import com.kltb.accounting.core.infrastructure.persistence.entity.AccountBalanceSnapshotPO;
 import com.kltb.accounting.core.infrastructure.persistence.entity.AccountPO;
+import com.kltb.accounting.core.infrastructure.persistence.entity.AccountSubjectPO;
 import com.kltb.accounting.core.infrastructure.persistence.mapper.AccountingVoucherEntryMapper;
 import com.kltb.accounting.core.infrastructure.persistence.repository.AccountBalanceRepository;
 import com.kltb.accounting.core.infrastructure.persistence.repository.AccountBalanceSnapshotRepository;
@@ -29,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
@@ -198,6 +202,75 @@ class EodDomainServiceTest {
         assertThat(b2.getDebitAmount()).isEqualByComparingTo(BigDecimal.ZERO);
         assertThat(b2.getCreditAmount()).isEqualByComparingTo(BigDecimal.ZERO);
         assertThat(b2.getEndBalance()).isEqualByComparingTo("2000.00");
+    }
+
+    @Test
+    @DisplayName("日余额方向以科目方向为准：账户方向为 FLAT 时借方科目仍按借方公式计算")
+    void calculateDailyBalances_usesSubjectDirectionWhenAccountDirectionFlat() {
+        LocalDate accountingDate = LocalDate.of(2026, 12, 10);
+
+        when(voucherEntryMapper.sumEntriesByAccount(accountingDate)).thenReturn(List.of());
+
+        AccountPO acc = new AccountPO();
+        acc.setAccountNo("ACC_DEBIT_001");
+        acc.setSubjectCode("1002");
+        acc.setBalanceDirection(BalanceDirectionEnum.FLAT);
+        acc.setOpeningBalance(BigDecimal.ZERO);
+        acc.setStatus(AccountStatusEnum.NORMAL);
+        when(accountRepository.selectAllActiveAccounts()).thenReturn(List.of(acc));
+        when(accountBalanceRepository.selectByDate(accountingDate.minusDays(1))).thenReturn(List.of());
+        when(accountBalanceRepository.selectLatestBalanceBeforeDate("ACC_DEBIT_001", accountingDate)).thenReturn(null);
+
+        AccountSubjectPO subject = new AccountSubjectPO();
+        subject.setSubjectCode("1002");
+        subject.setDebitCredit(SubjectBalanceDirectionEnum.DEBIT);
+        when(subjectRepository.selectByCode("1002")).thenReturn(subject);
+
+        Map<String, Object> histRow = new HashMap<>();
+        histRow.put("account_no", "ACC_DEBIT_001");
+        histRow.put("total_debit", new BigDecimal("300.00"));
+        histRow.put("total_credit", new BigDecimal("100.00"));
+        when(voucherEntryMapper.sumEntriesBeforeDateGroupAccount(accountingDate)).thenReturn(List.of(histRow));
+
+        List<AccountBalancePO> balances = eodDomainService.calculateDailyBalances(accountingDate);
+
+        assertThat(balances).hasSize(1);
+        assertThat(balances.get(0).getBeginBalance()).isEqualByComparingTo("200.00");
+        assertThat(balances.get(0).getEndBalance()).isEqualByComparingTo("200.00");
+        assertThat(balances.get(0).getBalanceDirection()).isEqualTo(BalanceDirectionEnum.DEBIT);
+    }
+
+    @Test
+    @DisplayName("日余额期初出现负值时直接失败，禁止静默归零掩盖超额扣减")
+    void calculateDailyBalances_negativeBeginBalance_throws() {
+        LocalDate accountingDate = LocalDate.of(2026, 12, 10);
+
+        when(voucherEntryMapper.sumEntriesByAccount(accountingDate)).thenReturn(List.of());
+
+        AccountPO acc = new AccountPO();
+        acc.setAccountNo("ACC_CREDIT_001");
+        acc.setSubjectCode("600101");
+        acc.setBalanceDirection(BalanceDirectionEnum.CREDIT);
+        acc.setOpeningBalance(BigDecimal.ZERO);
+        acc.setStatus(AccountStatusEnum.NORMAL);
+        when(accountRepository.selectAllActiveAccounts()).thenReturn(List.of(acc));
+        when(accountBalanceRepository.selectByDate(accountingDate.minusDays(1))).thenReturn(List.of());
+        when(accountBalanceRepository.selectLatestBalanceBeforeDate("ACC_CREDIT_001", accountingDate)).thenReturn(null);
+
+        AccountSubjectPO subject = new AccountSubjectPO();
+        subject.setSubjectCode("600101");
+        subject.setDebitCredit(SubjectBalanceDirectionEnum.CREDIT);
+        when(subjectRepository.selectByCode("600101")).thenReturn(subject);
+
+        Map<String, Object> histRow = new HashMap<>();
+        histRow.put("account_no", "ACC_CREDIT_001");
+        histRow.put("total_debit", new BigDecimal("600.00"));
+        histRow.put("total_credit", new BigDecimal("100.00"));
+        when(voucherEntryMapper.sumEntriesBeforeDateGroupAccount(accountingDate)).thenReturn(List.of(histRow));
+
+        assertThatThrownBy(() -> eodDomainService.calculateDailyBalances(accountingDate))
+                .isInstanceOf(AccountException.class)
+                .hasMessageContaining("期初出现负值");
     }
 
     @Test

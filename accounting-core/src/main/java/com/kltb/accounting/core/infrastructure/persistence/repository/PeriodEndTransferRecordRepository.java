@@ -41,6 +41,22 @@ public class PeriodEndTransferRecordRepository {
     }
 
     /**
+     * 检查指定日期区间内（左开右闭）同规则是否存在成功执行记录
+     * <p>
+     * 用于历史期末补偿防重：若该期末之后已有同规则成功结转（如人工提前结转），
+     * 说明待结转余额已被清理，不应再以历史期末日期补记第二张结转凭证。
+     */
+    public boolean existsSuccessfulTransferBetween(LocalDate startExclusive, LocalDate endInclusive, String ruleCode) {
+        Long count = recordMapper.selectCount(new LambdaQueryWrapper<PeriodEndTransferRecordPO>()
+                .gt(PeriodEndTransferRecordPO::getAccountingDate, startExclusive)
+                .le(PeriodEndTransferRecordPO::getAccountingDate, endInclusive)
+                .eq(PeriodEndTransferRecordPO::getRuleCode, ruleCode)
+                .eq(PeriodEndTransferRecordPO::getStatus, TransferRecordStatusEnum.SUCCESS)
+                .eq(PeriodEndTransferRecordPO::getIsDelete, 0));
+        return count != null && count > 0;
+    }
+
+    /**
      * 分页查询结转记录
      */
     public Page<PeriodEndTransferRecordPO> selectPage(int pageNo, int pageSize,

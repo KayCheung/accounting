@@ -9,6 +9,7 @@ import com.kltb.accounting.api.response.TransferPreviewResponse;
 import com.kltb.accounting.api.response.TransferPreviewRuleItemResponse;
 import com.kltb.accounting.core.domain.enums.*;
 import com.kltb.accounting.core.infrastructure.account.BusinessNoGenerator;
+import com.kltb.accounting.core.infrastructure.cache.AccountingDateCache;
 import com.kltb.accounting.core.infrastructure.persistence.entity.*;
 import com.kltb.accounting.core.infrastructure.persistence.repository.*;
 import com.kltb.accounting.core.shared.context.TenantContext;
@@ -58,6 +59,7 @@ public class PeriodEndTransferDomainService {
     private final AccountOpeningDomainService accountOpeningDomainService;
     private final PostingDomainService postingDomainService;
     private final EodDomainService eodDomainService;
+    private final AccountingDateCache accountingDateCache;
 
 
     /**
@@ -159,6 +161,14 @@ public class PeriodEndTransferDomainService {
                     continue;
                 }
 
+                // 防重检查：若该历史期末之后已有同规则成功结转（如后续日期人工提前结转），
+                // 说明待结转余额已被清理，避免以历史期末日期再次补记导致重复扣减分户余额
+                if (recordRepository.existsSuccessfulTransferBetween(lastPeriodEnd, accountingDate, rule.getRuleCode())) {
+                    log.info("[EOD-TRANSFER-CATCHUP] 历史期末之后已存在同规则成功结转，跳过历史补偿: ruleCode={}, periodEnd={}, currentDate={}",
+                            rule.getRuleCode(), lastPeriodEnd, accountingDate);
+                    continue;
+                }
+
                 // 检查在该历史期末是否存在待结转余额
                 List<AccountBalancePO> pendingBalances = findPendingBalances(rule, lastPeriodEnd);
                 if (pendingBalances.isEmpty()) {
@@ -168,8 +178,8 @@ public class PeriodEndTransferDomainService {
                 log.warn("[EOD-TRANSFER-CATCHUP] 检测到历史期末未结转，触发自动补偿: ruleCode={}, ruleName={}, periodCycle={}, periodEnd={}",
                         rule.getRuleCode(), rule.getRuleName(), rule.getPeriodCycle(), lastPeriodEnd);
 
-                // 以历史期末最后一日作为权威凭证所属期进行结转
-                TransferRuleResult result = executeSingleRule(rule, lastPeriodEnd);
+                // 以历史期末最后一日作为权威凭证所属期进行结转，并级联回刷至当前会计日的日余额链条
+                TransferRuleResult result = executeSingleRule(rule, lastPeriodEnd, accountingDate);
                 if (result != null) {
                     catchUpResults.add(result);
                 }
@@ -255,10 +265,33 @@ public class PeriodEndTransferDomainService {
 
         for (PeriodEndTransferRulePO rule : rules) {
             try {
-                // 幂等控制：同日同规则已执行成功且未要求强制重试时，跳过
-                if (!forceRetry && recordRepository.existsSuccessfulTransfer(accountingDate, rule.getRuleCode())) {
-                    log.info("[EOD-TRANSFER] 规则已执行，跳过: ruleCode={}, date={}",
-                            rule.getRuleCode(), accountingDate);
+                // 周期校验：月结/季结/年结规则只允许在对应期末日执行，禁止在非期末日（如 12-09）提前结转导致期间归属错乱
+                PeriodCycleEnum cycle = rule.getPeriodCycle();
+                if (cycle != null && cycle != PeriodCycleEnum.DAILY && cycle != PeriodCycleEnum.MANUAL
+                        && !cycle.isTriggerable(accountingDate)) {
+                    String reason = "规则[" + rule.getRuleCode() + "]结转周期为" + cycle.getDesc()
+                            + "，不允许在非期末日[" + accountingDate + "]执行";
+                    log.warn("[EOD-TRANSFER-CYCLE-REJECT] {}", reason);
+                    results.add(new TransferRuleResult(rule.getRuleCode(), rule.getRuleName(), null, null,
+                            BigDecimal.ZERO, TransferRecordStatusEnum.FAILED, reason));
+                    failedCount++;
+                    continue;
+                }
+
+                // 幂等控制：同日同规则已执行成功时跳过；强制重试也不得绕过已成功生成的凭证，避免重复结转
+                boolean alreadySuccess = recordRepository.existsSuccessfulTransfer(accountingDate, rule.getRuleCode());
+                if (alreadySuccess) {
+                    if (!forceRetry) {
+                        log.info("[EOD-TRANSFER] 规则已执行，跳过: ruleCode={}, date={}",
+                                rule.getRuleCode(), accountingDate);
+                        continue;
+                    }
+                    String reason = "规则[" + rule.getRuleCode() + "]在会计日[" + accountingDate
+                            + "]已成功结转并生成凭证，禁止强制重试；如需重做请先红冲原凭证";
+                    log.warn("[EOD-TRANSFER-FORCE-RETRY-REJECT] {}", reason);
+                    results.add(new TransferRuleResult(rule.getRuleCode(), rule.getRuleName(), null, null,
+                            BigDecimal.ZERO, TransferRecordStatusEnum.FAILED, reason));
+                    failedCount++;
                     continue;
                 }
 
@@ -266,7 +299,7 @@ public class PeriodEndTransferDomainService {
                     recordRepository.deleteByDateAndRule(accountingDate, rule.getRuleCode());
                 }
 
-                TransferRuleResult result = executeSingleRule(rule, accountingDate);
+                TransferRuleResult result = executeSingleRule(rule, accountingDate, accountingDate);
                 if (result != null) {
                     results.add(result);
                     if (result.getStatus() == TransferRecordStatusEnum.SUCCESS) {
@@ -458,16 +491,21 @@ public class PeriodEndTransferDomainService {
         Pattern pattern = wildcardToPattern(rule.getSourceSubjectCode());
         List<AccountBalancePO> balances = accountBalanceRepository.selectByDate(accountingDate);
         if (balances != null && !balances.isEmpty()) {
-            List<AccountBalancePO> matched = balances.stream()
+            // 该会计日已生成日余额时，以日余额快照为唯一权威口径；
+            // 即使匹配结果为空（余额已清零），也绝不能回退读取当前实时余额，否则会把后续期间余额错误当作历史期末余额结转
+            return balances.stream()
                     .filter(b -> b.getSubjectCode() != null && pattern.matcher(b.getSubjectCode()).matches())
                     .filter(b -> b.getEndBalance() != null && b.getEndBalance().compareTo(BigDecimal.ZERO) != 0)
                     .toList();
-            if (!matched.isEmpty()) {
-                return matched;
-            }
         }
 
-        // 兼容日切前或未生成日余额时的场景：直接从 t_account 查询匹配科目且有余额的活跃账户
+        // 兼容日切前或未生成日余额时的场景：仅当前会计日允许从 t_account 读取实时余额；
+        // 历史会计日未生成日余额时禁止回退读取实时余额，否则会把后续期间累计余额错误结转到历史期间
+        if (!isCurrentAccountingDate(accountingDate)) {
+            log.warn("[EOD-TRANSFER] 历史会计日 [{}] 未生成日余额，禁止回退读取实时余额", accountingDate);
+            return Collections.emptyList();
+        }
+
         List<AccountPO> allAccounts = accountRepository.selectAllActiveAccounts();
         List<AccountBalancePO> dynamicBalances = new ArrayList<>();
         for (AccountPO acc : allAccounts) {
@@ -488,6 +526,22 @@ public class PeriodEndTransferDomainService {
             }
         }
         return dynamicBalances;
+    }
+
+    /**
+     * 判断指定会计日期是否为当前全局会计日（缓存不可用时保守放行，兼容无缓存的单测场景）
+     */
+    private boolean isCurrentAccountingDate(LocalDate accountingDate) {
+        if (accountingDateCache == null) {
+            return true;
+        }
+        try {
+            LocalDate currentDate = accountingDateCache.getCurrentDate();
+            return currentDate == null || currentDate.equals(accountingDate);
+        } catch (Exception e) {
+            log.warn("[EOD-TRANSFER] 获取当前会计日期失败: {}", e.getMessage());
+            return false;
+        }
     }
 
     /**
@@ -534,7 +588,8 @@ public class PeriodEndTransferDomainService {
     /**
      * 执行单条结转规则
      */
-    private TransferRuleResult executeSingleRule(PeriodEndTransferRulePO rule, LocalDate accountingDate) {
+    private TransferRuleResult executeSingleRule(PeriodEndTransferRulePO rule, LocalDate accountingDate,
+                                                 LocalDate rollForwardEndDate) {
         String transferNo = generateTransferNo(accountingDate, rule.getRuleCode());
 
         return transactionTemplate.execute(status -> {
@@ -568,7 +623,7 @@ public class PeriodEndTransferDomainService {
                 voucher.setTxnNo(txnNo);
                 voucher.setTraceNo(transferNo);
                 voucher.setTraceSeq(1);
-                voucher.setVoucherType("结账凭证");
+                voucher.setVoucherType("PERIOD_END");
                 voucher.setPostingType(PostingTypeEnum.AUTOMATIC);
                 voucher.setBusinessCode(Constants.BUSINESS_CODE_EOD);
                 // trading_code 与 pay_channel 在 t_accounting_voucher 中为 NOT NULL 列，系统自动结转凭证必须给出合法字典编码
@@ -699,6 +754,9 @@ public class PeriodEndTransferDomainService {
                     accountBalanceRepository.batchUpsert(updatedBalances);
                 }
 
+                // 7.5 历史期末补偿/回溯结转后，级联重算其后至当前会计日已存在的日余额，避免期初期末链条断裂
+                recalculateSubsequentDailyBalances(accountingDate, rollForwardEndDate);
+
                 // 8. 记录结转结果
                 PeriodEndTransferRecordPO record = new PeriodEndTransferRecordPO();
                 record.setTransferNo(transferNo);
@@ -725,6 +783,33 @@ public class PeriodEndTransferDomainService {
         });
     }
 
+
+    /**
+     * 历史结转过账后，级联重算后续已生成日余额的会计日，保证期初期末余额链条连续
+     */
+    private void recalculateSubsequentDailyBalances(LocalDate startDate, LocalDate endDate) {
+        if (startDate == null || endDate == null || !endDate.isAfter(startDate)) {
+            return;
+        }
+        List<AccountBalancePO> rangeRows = accountBalanceRepository.selectByDateRange(startDate.plusDays(1), endDate);
+        if (rangeRows == null || rangeRows.isEmpty()) {
+            return;
+        }
+        Set<LocalDate> rollDates = new TreeSet<>();
+        for (AccountBalancePO row : rangeRows) {
+            if (row.getAccountingDate() != null) {
+                rollDates.add(row.getAccountingDate());
+            }
+        }
+        for (LocalDate rollDate : rollDates) {
+            List<AccountBalancePO> recalced = eodDomainService.calculateDailyBalances(rollDate);
+            if (recalced != null && !recalced.isEmpty()) {
+                accountBalanceRepository.batchUpsert(recalced);
+                log.info("[EOD-TRANSFER-ROLLFORWARD] 历史结转后级联重算日余额: date={}, count={}",
+                        rollDate, recalced.size());
+            }
+        }
+    }
 
     /**
      * 将通配符模式转为 Java 正则表达式
