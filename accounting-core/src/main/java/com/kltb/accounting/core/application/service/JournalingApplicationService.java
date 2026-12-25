@@ -190,8 +190,9 @@ public class JournalingApplicationService {
             // 业务记账成功判定：
             // 1. 凭证整体已过账（无异步、无缓冲分录）
             // 2. 或逻辑成功：所有非缓冲分录均已过账，且缓冲分录已成功进入缓冲队列接管
-            boolean posted = postResp != null && VoucherStatusEnum.isPosted(postResp.getVoucherStatus());
-            if (posted || isJournalLogicallySuccess(voucherResp.getVoucherNo())) {
+            // 流水成功只按逻辑成功判定：非缓冲分录已过账，且缓冲分录已入队。
+            // 缓冲分录真正入账前，凭证仍可保持过账中，业务查询不必等待日终/批量缓冲。
+            if (isJournalLogicallySuccess(voucherResp.getVoucherNo())) {
                 markJournalAndTransactionSuccess(request.getTraceNo(), result.getTxnNo());
             }
         }
@@ -636,7 +637,7 @@ public class JournalingApplicationService {
                     postReq.setVoucherNo(voucher.getVoucherNo());
                     postReq.setOperatorName(Constants.SYSTEM_OPERATOR);
                     PostingExecuteResponse postResp = postingApplicationService.executePosting(postReq);
-                    if (postResp != null && VoucherStatusEnum.isPosted(postResp.getVoucherStatus())) {
+                    if (isJournalLogicallySuccess(voucher.getVoucherNo())) {
                         businessRecordRepository.updateStatusByTraceNo(traceNo, BusinessRecordStatusEnum.SUCCESS);
                     }
                 }
@@ -781,10 +782,15 @@ public class JournalingApplicationService {
                                 traceNo, voucher.getVoucherNo());
                     }
                 } else if (voucher.getStatus() == VoucherStatusEnum.POSTED) {
-                    // 凭证已是 POSTED，流水补更 SUCCESS
-                    markJournalAndTransactionSuccess(traceNo, voucher.getTxnNo());
-                    if (curRecord != null) {
-                        curRecord.setStatus(BusinessRecordStatusEnum.SUCCESS);
+                    // 凭证已过账时，仍按逻辑成功核对分录，避免单边未入账被补成成功
+                    if (isJournalLogicallySuccess(voucher.getVoucherNo())) {
+                        markJournalAndTransactionSuccess(traceNo, voucher.getTxnNo());
+                        if (curRecord != null) {
+                            curRecord.setStatus(BusinessRecordStatusEnum.SUCCESS);
+                        }
+                    } else {
+                        log.error("[RECONCILE] 凭证已过账但分录未全部入账，不把流水改成功: traceNo={} voucherNo={}",
+                                traceNo, voucher.getVoucherNo());
                     }
                 }
             }
@@ -840,7 +846,7 @@ public class JournalingApplicationService {
         }
         AccountingVoucherPO voucher = (vouchers != null && !vouchers.isEmpty()) ? vouchers.get(0) : null;
         if (txn.getStatus() == TransactionStatusEnum.PROCESSING && voucher != null) {
-            if (voucher.getStatus() == VoucherStatusEnum.POSTED || isJournalLogicallySuccess(voucher.getVoucherNo())) {
+            if (isJournalLogicallySuccess(voucher.getVoucherNo())) {
                 transactionRepository.updateStatusByTxnNo(txn.getTxnNo(), TransactionStatusEnum.SUCCESS, null, LocalDateTime.now());
                 txn.setStatus(TransactionStatusEnum.SUCCESS);
             }
@@ -921,7 +927,7 @@ public class JournalingApplicationService {
         }
         if (vouchers != null && !vouchers.isEmpty()) {
             for (AccountingVoucherPO voucher : vouchers) {
-                if (voucher.getStatus() == VoucherStatusEnum.POSTED || isJournalLogicallySuccess(voucher.getVoucherNo())) {
+                if (isJournalLogicallySuccess(voucher.getVoucherNo())) {
                     String txnNo = (txn != null && StrUtil.isNotBlank(txn.getTxnNo())) ? txn.getTxnNo() : voucher.getTxnNo();
                     markJournalAndTransactionSuccess(traceNo, txnNo);
                     record.setStatus(BusinessRecordStatusEnum.SUCCESS);

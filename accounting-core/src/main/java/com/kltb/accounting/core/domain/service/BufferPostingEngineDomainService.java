@@ -682,9 +682,11 @@ public class BufferPostingEngineDomainService {
     }
 
     /**
-     * 更新凭证状态
-     * <p>
-     * P1-5 修复：仅在状态发生变化时执行 UPDATE。
+     * 更新凭证状态。
+     * 全部分录（含缓冲与非缓冲）都已过账后，凭证才可置为已过账；否则保持过账中。
+     * 仅在状态发生变化时执行 UPDATE。
+     * 是否记账：否
+     * 异常处理：凭证不存在时直接返回
      */
     private void updateVoucherStatus(String voucherNo) {
         AccountingVoucherPO voucher = accountingVoucherRepository.selectByVoucherNo(voucherNo);
@@ -693,12 +695,11 @@ public class BufferPostingEngineDomainService {
         }
 
         List<AccountingVoucherEntryPO> entries = accountingVoucherRepository.selectEntriesByVoucherNo(voucherNo);
-        boolean allBufferedPosted = entries.stream()
-                .filter(e -> e.getBuffered() != null && e.getBuffered() == 1)
+        boolean allEntriesPosted = entries.stream()
                 .allMatch(e -> e.getStatus() == VoucherEntryStatusEnum.POSTED);
 
         VoucherStatusEnum targetStatus;
-        if (allBufferedPosted && !entries.isEmpty()) {
+        if (allEntriesPosted && !entries.isEmpty()) {
             targetStatus = VoucherStatusEnum.POSTED;
         } else {
             targetStatus = VoucherStatusEnum.POSTING;

@@ -412,4 +412,132 @@ class BufferPostingEngineDomainServiceTest {
         // 校验 2：过账成功并更新为 SUCCESS
         verify(bufferPostingDetailRepository).updateToSuccess(eq(100L), any(LocalDateTime.class), any(LocalDateTime.class));
     }
+
+    @Test
+    @DisplayName("缓冲分录过账后若仍有未过账非缓冲分录，凭证必须保持过账中")
+    void processSingleDetail_whenNonBufferEntryStillPending_shouldKeepVoucherPosting() {
+        String accountNo = "INNER10030104002";
+        String voucherNo = "PAY20261225000032";
+        LocalDate accountingDate = LocalDate.of(2026, 12, 25);
+
+        BufferPostingDetailPO detail = new BufferPostingDetailPO()
+                .setVoucherNo(voucherNo)
+                .setEntryId("ENT202612251453144110001")
+                .setAccountNo(accountNo)
+                .setDebitCredit(DebitCreditEnum.CREDIT)
+                .setAmount(new BigDecimal("1440.00"))
+                .setAccountingDate(accountingDate)
+                .setStatus(BufferStatusEnum.PENDING)
+                .setRetryCount(0);
+        detail.setId(79L);
+
+        AccountPO account = new AccountPO()
+                .setAccountNo(accountNo)
+                .setSubjectCode("10030104")
+                .setBalanceDirection(BalanceDirectionEnum.CREDIT)
+                .setBalance(new BigDecimal("18982800.00"));
+        SubAccountPO subAccount = new SubAccountPO()
+                .setAccountNo(accountNo)
+                .setBalanceType(BalanceTypeEnum.AVAILABLE)
+                .setBalanceDirection(BalanceDirectionEnum.CREDIT)
+                .setBalance(new BigDecimal("18982800.00"));
+
+        when(accountRepository.selectByAccountNo(accountNo)).thenReturn(account);
+        when(subAccountRepository.selectByAccountNoAndType(accountNo, BalanceTypeEnum.AVAILABLE.getCode())).thenReturn(subAccount);
+        when(bufferPostingDetailRepository.selectById(79L)).thenReturn(detail);
+        when(subjectRepository.selectByCode("10030104"))
+                .thenReturn(new AccountSubjectPO().setDebitCredit(SubjectBalanceDirectionEnum.CREDIT));
+
+        AccountingVoucherEntryPO bufferEntry = new AccountingVoucherEntryPO();
+        bufferEntry.setEntryId("ENT202612251453144110001");
+        bufferEntry.setBuffered(1);
+        bufferEntry.setStatus(VoucherEntryStatusEnum.PENDING);
+        when(accountingVoucherRepository.selectEntryByVoucherNoAndEntryId(voucherNo, "ENT202612251453144110001"))
+                .thenReturn(bufferEntry);
+
+        AccountingVoucherPO voucher = new AccountingVoucherPO();
+        voucher.setVoucherNo(voucherNo);
+        voucher.setStatus(VoucherStatusEnum.POSTING);
+        when(accountingVoucherRepository.selectByVoucherNo(voucherNo)).thenReturn(voucher);
+
+        AccountingVoucherEntryPO postedBufferEntry = new AccountingVoucherEntryPO();
+        postedBufferEntry.setEntryId("ENT202612251453144110001");
+        postedBufferEntry.setBuffered(1);
+        postedBufferEntry.setStatus(VoucherEntryStatusEnum.POSTED);
+        AccountingVoucherEntryPO pendingDebitEntry = new AccountingVoucherEntryPO();
+        pendingDebitEntry.setEntryId("ENT202612251453144100001");
+        pendingDebitEntry.setBuffered(0);
+        pendingDebitEntry.setStatus(VoucherEntryStatusEnum.PENDING);
+        when(accountingVoucherRepository.selectEntriesByVoucherNo(voucherNo))
+                .thenReturn(List.of(pendingDebitEntry, postedBufferEntry));
+
+        bufferPostingEngineDomainService.processSingleDetail(detail);
+
+        assertThat(voucher.getStatus()).isEqualTo(VoucherStatusEnum.POSTING);
+        verify(accountingVoucherRepository, never()).updateById(voucher);
+    }
+
+    @Test
+    @DisplayName("全部分录都已过账后，缓冲过账才把凭证更新为已过账")
+    void processSingleDetail_whenAllEntriesPosted_shouldMarkVoucherPosted() {
+        String accountNo = "INNER10030104002";
+        String voucherNo = "PAY20261225000099";
+        LocalDate accountingDate = LocalDate.of(2026, 12, 25);
+
+        BufferPostingDetailPO detail = new BufferPostingDetailPO()
+                .setVoucherNo(voucherNo)
+                .setEntryId("ENT_BUFFER_OK")
+                .setAccountNo(accountNo)
+                .setDebitCredit(DebitCreditEnum.CREDIT)
+                .setAmount(new BigDecimal("1440.00"))
+                .setAccountingDate(accountingDate)
+                .setStatus(BufferStatusEnum.PENDING)
+                .setRetryCount(0);
+        detail.setId(80L);
+
+        AccountPO account = new AccountPO()
+                .setAccountNo(accountNo)
+                .setSubjectCode("10030104")
+                .setBalanceDirection(BalanceDirectionEnum.CREDIT)
+                .setBalance(new BigDecimal("18982800.00"));
+        SubAccountPO subAccount = new SubAccountPO()
+                .setAccountNo(accountNo)
+                .setBalanceType(BalanceTypeEnum.AVAILABLE)
+                .setBalanceDirection(BalanceDirectionEnum.CREDIT)
+                .setBalance(new BigDecimal("18982800.00"));
+
+        when(accountRepository.selectByAccountNo(accountNo)).thenReturn(account);
+        when(subAccountRepository.selectByAccountNoAndType(accountNo, BalanceTypeEnum.AVAILABLE.getCode())).thenReturn(subAccount);
+        when(bufferPostingDetailRepository.selectById(80L)).thenReturn(detail);
+        when(subjectRepository.selectByCode("10030104"))
+                .thenReturn(new AccountSubjectPO().setDebitCredit(SubjectBalanceDirectionEnum.CREDIT));
+
+        AccountingVoucherEntryPO bufferEntry = new AccountingVoucherEntryPO();
+        bufferEntry.setEntryId("ENT_BUFFER_OK");
+        bufferEntry.setBuffered(1);
+        bufferEntry.setStatus(VoucherEntryStatusEnum.PENDING);
+        when(accountingVoucherRepository.selectEntryByVoucherNoAndEntryId(voucherNo, "ENT_BUFFER_OK"))
+                .thenReturn(bufferEntry);
+
+        AccountingVoucherPO voucher = new AccountingVoucherPO();
+        voucher.setVoucherNo(voucherNo);
+        voucher.setStatus(VoucherStatusEnum.POSTING);
+        when(accountingVoucherRepository.selectByVoucherNo(voucherNo)).thenReturn(voucher);
+
+        AccountingVoucherEntryPO postedDebitEntry = new AccountingVoucherEntryPO();
+        postedDebitEntry.setEntryId("ENT_DEBIT_OK");
+        postedDebitEntry.setBuffered(0);
+        postedDebitEntry.setStatus(VoucherEntryStatusEnum.POSTED);
+        AccountingVoucherEntryPO postedBufferEntry = new AccountingVoucherEntryPO();
+        postedBufferEntry.setEntryId("ENT_BUFFER_OK");
+        postedBufferEntry.setBuffered(1);
+        postedBufferEntry.setStatus(VoucherEntryStatusEnum.POSTED);
+        when(accountingVoucherRepository.selectEntriesByVoucherNo(voucherNo))
+                .thenReturn(List.of(postedDebitEntry, postedBufferEntry));
+
+        bufferPostingEngineDomainService.processSingleDetail(detail);
+
+        assertThat(voucher.getStatus()).isEqualTo(VoucherStatusEnum.POSTED);
+        verify(accountingVoucherRepository).updateById(voucher);
+    }
 }

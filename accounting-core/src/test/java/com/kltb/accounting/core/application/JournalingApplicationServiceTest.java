@@ -533,6 +533,13 @@ class JournalingApplicationServiceTest {
         postResp.setVoucherStatus(3); // POSTED
         when(postingApplicationService.executePosting(any())).thenReturn(postResp);
 
+        AccountingVoucherEntryPO postedEntry = new AccountingVoucherEntryPO();
+        postedEntry.setEntryId("ENT_FULL_001");
+        postedEntry.setVoucherNo("VOU_FULL_001");
+        postedEntry.setBuffered(0);
+        postedEntry.setStatus(VoucherEntryStatusEnum.POSTED);
+        when(accountingVoucherRepository.selectEntriesByVoucherNo("VOU_FULL_001")).thenReturn(List.of(postedEntry));
+
         JournalSubmitResponse response = service.submitJournal(request);
 
         assertThat(response).isNotNull();
@@ -561,6 +568,13 @@ class JournalingApplicationServiceTest {
         postResp.setVoucherNo("VOU_RETRY_001");
         postResp.setVoucherStatus(3); // POSTED
         when(postingApplicationService.executePosting(any())).thenReturn(postResp);
+
+        AccountingVoucherEntryPO postedEntry = new AccountingVoucherEntryPO();
+        postedEntry.setEntryId("ENT_RETRY_001");
+        postedEntry.setVoucherNo("VOU_RETRY_001");
+        postedEntry.setBuffered(0);
+        postedEntry.setStatus(VoucherEntryStatusEnum.POSTED);
+        when(accountingVoucherRepository.selectEntriesByVoucherNo("VOU_RETRY_001")).thenReturn(List.of(postedEntry));
 
         JournalOverviewResponse overview = service.retryJournal(traceNo);
 
@@ -1072,5 +1086,125 @@ class JournalingApplicationServiceTest {
         assertThat(overview.getRecord()).isNotNull();
         assertThat(overview.getRecord().getStatus()).isEqualTo(BusinessRecordStatusEnum.SUCCESS.getCode());
         verify(businessRecordRepository).updateStatusByTraceNo(traceNo, BusinessRecordStatusEnum.SUCCESS);
+    }
+
+    @Test
+    @DisplayName("getJournal: 凭证被提前标成已过账但非缓冲分录未入账时，流水保持处理中")
+    void getJournal_whenVoucherPostedButNonBufferPending_shouldKeepProcessing() {
+        String traceNo = "L202612020000001001";
+
+        BusinessRecordPO record = new BusinessRecordPO();
+        record.setTraceNo(traceNo);
+        record.setTraceSeq(0);
+        record.setBusinessCode("LOAN");
+        record.setTradingCode("DISBURSE");
+        record.setPayChannel("BANK");
+        record.setStatus(BusinessRecordStatusEnum.PROCESSING);
+        record.setAmount(new BigDecimal("1440.00"));
+        record.setTradeTime(LocalDateTime.now());
+        record.setAccountingDate(LocalDate.of(2026, 12, 25));
+
+        TransactionPO txn = new TransactionPO();
+        txn.setTxnNo("TXN20261225000035");
+        txn.setTraceNo(traceNo);
+        txn.setStatus(TransactionStatusEnum.PROCESSING);
+
+        when(businessRecordRepository.selectByTraceNo(traceNo)).thenReturn(record);
+        when(transactionRepository.selectByTraceNo(traceNo)).thenReturn(txn);
+
+        AccountingVoucherPO voucher = new AccountingVoucherPO();
+        voucher.setVoucherNo("PAY20261225000032");
+        voucher.setTraceNo(traceNo);
+        voucher.setTxnNo("TXN20261225000035");
+        voucher.setStatus(VoucherStatusEnum.POSTED);
+        when(accountingVoucherRepository.selectByTraceNo(traceNo)).thenReturn(List.of(voucher));
+
+        AccountingVoucherEntryPO debitEntry = new AccountingVoucherEntryPO();
+        debitEntry.setEntryId("ENT202612251453144100001");
+        debitEntry.setVoucherNo("PAY20261225000032");
+        debitEntry.setBuffered(0);
+        debitEntry.setStatus(VoucherEntryStatusEnum.PENDING);
+        AccountingVoucherEntryPO creditEntry = new AccountingVoucherEntryPO();
+        creditEntry.setEntryId("ENT202612251453144110001");
+        creditEntry.setVoucherNo("PAY20261225000032");
+        creditEntry.setBuffered(1);
+        creditEntry.setStatus(VoucherEntryStatusEnum.POSTED);
+        when(accountingVoucherRepository.selectEntriesByVoucherNo("PAY20261225000032"))
+                .thenReturn(List.of(debitEntry, creditEntry));
+
+        JournalQueryResponse response = service.getJournal(traceNo);
+
+        assertThat(response).isNotNull();
+        assertThat(response.getStatus()).isEqualTo(BusinessRecordStatusEnum.PROCESSING.getCode());
+        verify(businessRecordRepository, never()).updateStatusByTraceNo(eq(traceNo), eq(BusinessRecordStatusEnum.SUCCESS));
+        verify(transactionRepository, never()).updateStatusByTxnNo(eq("TXN20261225000035"), eq(TransactionStatusEnum.SUCCESS), any(), any());
+    }
+
+    @Test
+    @DisplayName("getTransactionStatus: 凭证已过账但非缓冲分录未入账时，事务保持处理中")
+    void getTransactionStatus_whenVoucherPostedButNonBufferPending_shouldKeepProcessing() {
+        String traceNo = "L202612020000001001";
+        TransactionPO txn = new TransactionPO();
+        txn.setTxnNo("TXN20261225000035");
+        txn.setTraceNo(traceNo);
+        txn.setStatus(TransactionStatusEnum.PROCESSING);
+        when(transactionRepository.selectByTraceNo(traceNo)).thenReturn(txn);
+
+        AccountingVoucherPO voucher = new AccountingVoucherPO();
+        voucher.setVoucherNo("PAY20261225000032");
+        voucher.setTraceNo(traceNo);
+        voucher.setStatus(VoucherStatusEnum.POSTED);
+        when(accountingVoucherRepository.selectByTraceNo(traceNo)).thenReturn(List.of(voucher));
+
+        AccountingVoucherEntryPO debitEntry = new AccountingVoucherEntryPO();
+        debitEntry.setEntryId("ENT202612251453144100001");
+        debitEntry.setBuffered(0);
+        debitEntry.setStatus(VoucherEntryStatusEnum.PENDING);
+        AccountingVoucherEntryPO creditEntry = new AccountingVoucherEntryPO();
+        creditEntry.setEntryId("ENT202612251453144110001");
+        creditEntry.setBuffered(1);
+        creditEntry.setStatus(VoucherEntryStatusEnum.POSTED);
+        when(accountingVoucherRepository.selectEntriesByVoucherNo("PAY20261225000032"))
+                .thenReturn(List.of(debitEntry, creditEntry));
+
+        TransactionStatusResponse response = service.getTransactionStatus(traceNo);
+
+        assertThat(response).isNotNull();
+        assertThat(response.getStatus()).isEqualTo(TransactionStatusEnum.PROCESSING.getCode());
+        verify(transactionRepository, never()).updateStatusByTxnNo(eq("TXN20261225000035"), eq(TransactionStatusEnum.SUCCESS), any(), any());
+    }
+
+    @Test
+    @DisplayName("reconcileHangingJournal: 凭证已过账但非缓冲分录未入账时，不得把流水改成功")
+    void reconcileHangingJournal_whenVoucherPostedButNonBufferPending_shouldNotMarkSuccess() {
+        String traceNo = "L202612020000001001";
+        BusinessRecordPO record = new BusinessRecordPO();
+        record.setTraceNo(traceNo);
+        record.setTraceSeq(1);
+        record.setStatus(BusinessRecordStatusEnum.PROCESSING);
+        when(businessRecordRepository.selectByTraceNo(traceNo)).thenReturn(record);
+
+        AccountingVoucherPO voucher = new AccountingVoucherPO();
+        voucher.setVoucherNo("PAY20261225000032");
+        voucher.setTxnNo("TXN20261225000035");
+        voucher.setStatus(VoucherStatusEnum.POSTED);
+        when(accountingVoucherRepository.selectByTraceNo(traceNo)).thenReturn(List.of(voucher));
+
+        AccountingVoucherEntryPO debitEntry = new AccountingVoucherEntryPO();
+        debitEntry.setEntryId("ENT202612251453144100001");
+        debitEntry.setBuffered(0);
+        debitEntry.setStatus(VoucherEntryStatusEnum.PENDING);
+        AccountingVoucherEntryPO creditEntry = new AccountingVoucherEntryPO();
+        creditEntry.setEntryId("ENT202612251453144110001");
+        creditEntry.setBuffered(1);
+        creditEntry.setStatus(VoucherEntryStatusEnum.POSTED);
+        when(accountingVoucherRepository.selectEntriesByVoucherNo("PAY20261225000032"))
+                .thenReturn(List.of(debitEntry, creditEntry));
+
+        service.reconcileHangingJournal(traceNo);
+
+        verify(businessRecordRepository, never()).updateStatusByTraceNo(eq(traceNo), eq(BusinessRecordStatusEnum.SUCCESS));
+        verify(transactionRepository, never()).updateStatusByTxnNo(eq("TXN20261225000035"), eq(TransactionStatusEnum.SUCCESS), any(), any());
+        verify(postingApplicationService, never()).resumePartialPosting(anyString());
     }
 }
