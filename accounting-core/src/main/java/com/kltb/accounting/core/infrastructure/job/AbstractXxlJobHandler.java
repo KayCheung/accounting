@@ -20,7 +20,7 @@ import java.util.List;
  *   <li>线程安全：context 存储在 ThreadLocal，单例 Bean 无并发问题</li>
  * </ul>
  * <p>
- * 子类在 execute() 开头调用 {@link #initContext(String)} 初始化上下文，
+ * 子类在 execute() 开头调用 {@link #initContext()} 初始化上下文，
  * 后续通过 {@link #ctx()} 获取。
  */
 @Slf4j

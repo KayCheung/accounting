@@ -104,8 +104,8 @@ class LocalMessageRetryJobTest {
     }
 
     @Test
-    @DisplayName("retryFailed=true 不再重放失败消息，只扫描待发送")
-    void retryFailedMode_shouldNotReplayFailedMessages() {
+    @DisplayName("历史 retryFailed 参数被忽略，只扫描待发送")
+    void retryFailedParam_shouldOnlyScanPendingMessages() {
         LocalDateTime fixedNow = LocalDateTime.of(2026, 3, 20, 10, 0, 0);
         when(localMessageService.queryPendingByShard(50, 0, 1)).thenReturn(List.of());
 
@@ -154,9 +154,6 @@ class LocalMessageRetryJobTest {
         public void execute() {
             initContext();
             int batchLimit = parseBatchLimit(testParam);
-            if (isRetryFailedOnly(testParam) || isRetryAll(testParam)) {
-                retryFailedMessages(testShardIndex, testShardTotal, batchLimit);
-            }
             retryPendingMessages(testShardIndex, testShardTotal, batchLimit);
         }
 

@@ -17,7 +17,7 @@ import java.util.List;
  * 本地消息补偿扫描任务（XXL-JOB）
  *
  * <p>职责：扫描 t_local_message 中待发送消息，执行补偿发送与重试控制。
- * 只补偿待发送且消费状态为待确认或存量未知的消息。retryFailed 和 mode=all 不再重放失败行。
+ * 只补偿待发送且消费状态为待确认或存量未知的消息。
  *
  * <p>补偿策略：
  * <ul>
@@ -47,21 +47,7 @@ public class LocalMessageRetryJob extends AbstractXxlJobHandler {
         initContext();
         String param = ctx().param;
         int batchLimit = parseBatchLimit(param);
-
-        if (isRetryFailedOnly(param) || isRetryAll(param)) {
-            log.error("[{}] 已禁用失败消息直接重放，本次只扫描待发送且消费未终态的消息: param={}", jobName(), param);
-        }
         retryPendingMessages(ctx().shardIndex, ctx().shardTotal, batchLimit);
-    }
-
-    /**
-     * 执行当前分片的补偿扫描（使用默认批次上限）
-     *
-     * @param shardIndex 当前分片序号
-     * @param shardTotal 分片总数
-     */
-    void retryPendingMessages(int shardIndex, int shardTotal) {
-        retryPendingMessages(shardIndex, shardTotal, BATCH_LIMIT);
     }
 
     /**
@@ -78,17 +64,6 @@ public class LocalMessageRetryJob extends AbstractXxlJobHandler {
         for (LocalMessagePO message : pendingList) {
             processSingleMessage(message);
         }
-    }
-
-    /**
-     * 执行当前分片的失败死信消息重试
-     *
-     * @param shardIndex 当前分片序号
-     * @param shardTotal 分片总数
-     * @param limit 批次上限
-     */
-    void retryFailedMessages(int shardIndex, int shardTotal, int limit) {
-        log.error("[{}] 已禁用失败消息直接重放: shard={}/{} limit={}", jobName(), shardIndex, shardTotal, limit);
     }
 
     private void processSingleMessage(LocalMessagePO message) {
@@ -154,22 +129,6 @@ public class LocalMessageRetryJob extends AbstractXxlJobHandler {
             return 120L;
         }
         return 300L;
-    }
-
-    boolean isRetryFailedOnly(String param) {
-        if (param == null || param.trim().isEmpty()) {
-            return false;
-        }
-        String p = param.toLowerCase();
-        return p.contains("retryfailed=true") || p.contains("mode=failed") || p.contains("status=failed") || p.contains("status=3");
-    }
-
-    boolean isRetryAll(String param) {
-        if (param == null || param.trim().isEmpty()) {
-            return false;
-        }
-        String p = param.toLowerCase();
-        return p.contains("mode=all") || p.contains("retryall=true");
     }
 
     int parseBatchLimit(String param) {
