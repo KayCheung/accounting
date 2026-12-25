@@ -4,10 +4,8 @@ import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.kltb.accounting.api.constant.ResultCode;
 import com.kltb.accounting.api.request.LocalMessagePageQueryRequest;
 import com.kltb.accounting.core.domain.enums.ConsumeStatusEnum;
-import com.kltb.accounting.core.shared.exception.ServiceException;
 import com.kltb.accounting.core.domain.enums.MessageStatusEnum;
 import com.kltb.accounting.core.infrastructure.persistence.entity.LocalMessagePO;
 import com.kltb.accounting.core.infrastructure.persistence.mapper.LocalMessageMapper;
@@ -263,34 +261,6 @@ public class LocalMessageService {
     }
 
     /**
-     * 查询待发送消息
-     *
-     * <p>是否记账：否。
-     *
-     * <p>异常处理：
-     * <ul>
-     *   <li>limit 非法值：自动归一化为 [1,100] 范围</li>
-     * </ul>
-     *
-     * @param limit 扫描数量上限（最大 100）
-     * @return 待发送消息列表
-     */
-    public List<LocalMessagePO> queryPending(int limit) {
-        return queryPendingByShard(limit, 0, 1);
-    }
-
-    /**
-     * 查询待发送的本地消息（Step 12 P0-6）
-     * 复用 queryPending 逻辑，返回待发送消息列表。
-     *
-     * @param limit 扫描数量上限（最大 100）
-     * @return 待发送消息列表
-     */
-    public List<LocalMessagePO> selectPendingMessages(int limit) {
-        return queryPending(limit);
-    }
-
-    /**
      * 分片查询待发送消息（XXL-JOB 分片）
      *
      * @param limit 扫描数量上限（最大 100）
@@ -369,27 +339,6 @@ public class LocalMessageService {
     }
 
     /**
-     * 更新消息重试信息（Step 12 P0-6）
-     *
-     * @param messageId 消息 ID
-     * @param retryCount 新重试次数
-     * @param nextRetryTime 下次重试时间
-     * @param errorCode 错误原因
-     */
-    public void updateRetryInfo(String messageId, int retryCount, LocalDateTime nextRetryTime, String errorCode) {
-        if (isBlank(messageId)) {
-            throw new IllegalArgumentException("messageId 不能为空");
-        }
-        localMessageMapper.update(
-                null,
-                new LambdaUpdateWrapper<LocalMessagePO>()
-                        .eq(LocalMessagePO::getMessageId, messageId)
-                        .set(LocalMessagePO::getRetryCount, retryCount)
-                        .set(LocalMessagePO::getNextRetryTime, nextRetryTime)
-        );
-    }
-
-    /**
      * 按业务键列表查询本地消息（用于分录异步消息状态回显）
      */
     public List<LocalMessagePO> selectByBusinessKeys(List<String> businessKeys) {
@@ -400,24 +349,6 @@ public class LocalMessageService {
                 new LambdaQueryWrapper<LocalMessagePO>()
                         .in(LocalMessagePO::getBusinessKey, businessKeys)
                         .eq(LocalMessagePO::getIsDelete, 0));
-    }
-
-    /**
-     * 批量作废本地消息（流水异常回滚使用，防止 MQ 重复消费入账）
-     */
-    public void markFailedByBusinessKeys(List<String> businessKeys, String reason) {
-        if (businessKeys == null || businessKeys.isEmpty()) {
-            return;
-        }
-        log.warn("[LOCAL-MSG] 批量作废本地消息: businessKeys={}, reason={}", businessKeys, reason);
-        localMessageMapper.update(
-                null,
-                new LambdaUpdateWrapper<LocalMessagePO>()
-                        .in(LocalMessagePO::getBusinessKey, businessKeys)
-                        .eq(LocalMessagePO::getStatus, MessageStatusEnum.PENDING)
-                        .set(LocalMessagePO::getStatus, MessageStatusEnum.FAILED)
-                        .set(LocalMessagePO::getUpdateTime, LocalDateTime.now())
-        );
     }
 
     /**
@@ -560,66 +491,6 @@ public class LocalMessageService {
     }
 
     /**
-     * 批量查询本地消息
-     *
-     * <p>是否记账：否。
-     * <p>异常处理：
-     * <ul>
-     *   <li>messageIds 为空：返回空列表</li>
-     * </ul>
-     *
-     * @param messageIds 消息 ID 列表
-     * @return 本地消息列表
-     */
-    public List<LocalMessagePO> selectByMessageIds(List<String> messageIds) {
-        if (messageIds == null || messageIds.isEmpty()) {
-            return Collections.emptyList();
-        }
-        return localMessageMapper.selectList(
-                new LambdaQueryWrapper<LocalMessagePO>()
-                        .in(LocalMessagePO::getMessageId, messageIds)
-                        .orderByAsc(LocalMessagePO::getId)
-        );
-    }
-
-    /**
-     * 将失败消息重置为待发送（PENDING）
-     *
-     * <p>是否记账：否。
-     * <p>异常处理：
-     * <ul>
-     *   <li>messageIds 为空：返回 0</li>
-     * </ul>
-     *
-     * @param messageIds 待重置的消息 ID 列表
-     * @return 实际重置成功的记录数
-     */
-    public int resetToPending(List<String> messageIds) {
-        log.warn("[LOCAL-MSG] 拒绝直接重置为待发送: messageIds={}", messageIds);
-        throw new ServiceException(ResultCode.PARAM_ERROR,
-                "禁止把已终态本地消息直接改回待发送，请走受控补偿");
-    }
-
-    /**
-     * 按时间范围将失败消息批量重置为待发送（PENDING）
-     *
-     * <p>是否记账：否。
-     * <p>异常处理：
-     * <ul>
-     *   <li>无异常抛出，返回影响行数</li>
-     * </ul>
-     *
-     * @param startTime 创建时间下限（可选）
-     * @param endTime 创建时间上限（可选）
-     * @return 实际重置成功的记录数
-     */
-    public int resetFailedByTimeRange(LocalDateTime startTime, LocalDateTime endTime) {
-        log.warn("[LOCAL-MSG] 拒绝按时间范围重置: start={} end={}", startTime, endTime);
-        throw new ServiceException(ResultCode.PARAM_ERROR,
-                "禁止按时间范围把失败消息直接改回待发送，请走受控补偿");
-    }
-
-    /**
      * 本地消息分页条件查询
      *
      * <p>是否记账：否。
@@ -662,7 +533,7 @@ public class LocalMessageService {
     /**
      * 解析状态枚举码
      */
-    public MessageStatusEnum resolveStatusEnum(Integer code) {
+    private MessageStatusEnum resolveStatusEnum(Integer code) {
         if (code == null) {
             return null;
         }
@@ -674,7 +545,7 @@ public class LocalMessageService {
         return null;
     }
 
-    public ConsumeStatusEnum resolveConsumeStatus(Integer code) {
+    private ConsumeStatusEnum resolveConsumeStatus(Integer code) {
         if (code == null) {
             return null;
         }

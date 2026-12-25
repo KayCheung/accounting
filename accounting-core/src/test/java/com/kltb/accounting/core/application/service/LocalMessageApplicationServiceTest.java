@@ -130,13 +130,12 @@ class LocalMessageApplicationServiceTest {
         assertThat(response.getTotalCount()).isEqualTo(2);
         assertThat(response.getSuccessCount()).isEqualTo(0);
         assertThat(response.getFailedCount()).isEqualTo(2);
-        verify(localMessageService, never()).resetToPending(any());
-        verify(localMessageService, never()).resetFailedByTimeRange(any(), any());
+        verifyNoInteractions(localMessageService);
     }
 
     @Test
-    @DisplayName("批量重置：按时间范围重置为待发送")
-    void reset_byTimeRange_shouldInvokeResetFailedByTimeRange() {
+    @DisplayName("批量重置：按时间范围也拒绝直接改回待发送")
+    void reset_byTimeRange_shouldRejectDirectReset() {
         LocalDateTime start = LocalDateTime.of(2026, 11, 9, 0, 0, 0);
         LocalDateTime end = LocalDateTime.of(2026, 11, 9, 23, 59, 59);
 
@@ -147,7 +146,6 @@ class LocalMessageApplicationServiceTest {
         LocalMessageBatchOpResponse response = localMessageApplicationService.reset(request);
 
         assertThat(response.getSuccessCount()).isEqualTo(0);
-        verify(localMessageService, never()).resetFailedByTimeRange(any(), any());
-        verify(localMessageService, never()).resetToPending(any());
+        verifyNoInteractions(localMessageService);
     }
 }
